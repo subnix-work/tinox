@@ -6,6 +6,8 @@ All notable changes to Tinox are documented in this file.
 
 ### Changed
 
+- `@Auth("bearer"|"basic")` on a route requires an `AuthValidator` class in the program; without it compilation fails. Before, the program compiled and answered 401 to every request (#742).
+- PostgreSQL: table, column and index names in a changelog are folded to lower case, as unquoted names are. A mixed-case name such as `startPrice` used to be created case-sensitive and was then not found by ORM queries (#735). Changelogs that already created mixed-case names on PostgreSQL and refer to them again need to use the lower-case name.
 - `@Inject` on a field of a class without a component scope (`@ApplicationComponent`, `@Startup`, `@HttpRequestScoped`) is a compile error. It used to compile and leave the field `null` (#736). Add the scope annotation to the owning class.
 
 ## [2.9.11] - 2026-11-28

@@ -51,6 +51,11 @@ inside; `dbms` may list several drivers). A missing `dbms` or a `dbms` that does
 **hard error**. For per-dialect variants use separate changeSets with a changeSet-level `dbms:`. Combine with
 `runOnChange: true` to re-create a view/function whenever its definition changes.
 
+**Identifier case.** On PostgreSQL every table, column and index name from a changelog is folded to lower case
+(`startPrice` becomes `startprice`), exactly as an unquoted name is, because that is how the ORM writes them. MySQL and
+SQLite keep the spelling (their column names are case-insensitive). Names that differ only in case collide on PostgreSQL.
+Use `snake_case` names to avoid surprises. `sql:` statements are passed through unchanged, so a name you quote there keeps its case.
+
 Column types are neutral and mapped per driver: `bigint`, `int`, `varchar(n)`, `char(n)`, `text`, `boolean`, `float`,
 `double`, `timestamp`, `date`, `blob`. An unknown type, an unknown key, an unsafe identifier or a change a driver cannot
 perform (e.g. SQLite `addColumn` with `NOT NULL` and no default) is a **hard error naming the changeSet**.
