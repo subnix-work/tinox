@@ -2558,6 +2558,11 @@ fn resolve_di_providers(source: &tinox_parser::SourceFile, result: &mut Annotati
             }
         }
         for field in &class.fields {
+            if field.annotations.iter().any(|a| a.name == "Inject") && !result.di_components.iter().any(|c| c.class_name == class.name) {
+                errors.push(Error::new(class.span, format!(
+                    "@Inject on '{}.{}' needs a component scope on '{}' (@ApplicationComponent, @Startup or @HttpRequestScoped): without one the field is never injected and stays null",
+                    class.name, field.name, class.name)));
+            }
             let qualifiers: Vec<_> = field.annotations.iter().filter(|a| a.name == "Qualifier").collect();
             if !qualifiers.is_empty() && !result.di_components.iter().any(|c| c.class_name == class.name) {
                 errors.push(Error::new(class.span, "@Qualifier requires a component scope annotation on its owning class"));
@@ -3685,6 +3690,17 @@ mod tests {
     }
 
     #[test]
+    fn inject_needs_a_component_scope_on_its_class() {
+        let service = "@ApplicationComponent class Svc {} ";
+        for scoped in ["@ApplicationComponent", "@Startup", "@HttpRequestScoped"] {
+            let source = format!("{service}{scoped} class User {{ @Inject var svc: Svc }}");
+            assert!(valid(&source).is_empty(), "rejected: {source}");
+        }
+        let errors = valid(&format!("{service}class User {{ @Inject var svc: Svc }}"));
+        assert!(errors.iter().any(|e| e.message.contains("needs a component scope on 'User'")), "{errors:?}");
+    }
+
+    #[test]
     fn synchronized_requires_concrete_singleton_instance_methods() {
         assert!(valid("@ApplicationComponent @Synchronized class Counter { fn read() -> Int64 { return 0 } }").is_empty());
         assert!(valid("@Startup class Counter { @Synchronized fn read() -> Int64 { return 0 } }").is_empty());
@@ -3906,7 +3922,7 @@ mod tests {
 
     #[test]
     fn test_validate_inject_on_field_ok() {
-        let errors = valid("class A { @Inject\nvar svc: SomeService }");
+        let errors = valid("@ApplicationComponent class SomeService {} @ApplicationComponent class A { @Inject\nvar svc: SomeService }");
         assert!(errors.is_empty());
     }
 
