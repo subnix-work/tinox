@@ -118,11 +118,20 @@ fn check_keys(m: &Value, allowed: &[&str], ctx: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name an identifier has in the database. PostgreSQL stores unquoted identifiers in lower case and the ORM
+/// writes them unquoted, so a mixed-case name from a changelog (`startPrice`, the default column name of an entity
+/// field) must become `startprice` here: created quoted and case-preserved it would never be found by an ORM query
+/// (#735). MySQL and SQLite compare column names case-insensitively and keep their spelling.
+fn db_name(d: Dialect, name: &str) -> String {
+    if d == Dialect::Postgres { name.to_ascii_lowercase() } else { name.to_string() }
+}
+
 /// A SQL identifier. Quoted (never concatenated raw) so a name cannot smuggle in SQL.
 fn quote_ident(d: Dialect, name: &str, ctx: &str) -> Result<String, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(format!("{ctx}: invalid identifier '{name}' (letters, digits and underscore only)"));
     }
+    let name = db_name(d, name);
     Ok(match d {
         Dialect::Mysql => format!("`{name}`"),
         _ => format!("\"{name}\""),
@@ -534,8 +543,8 @@ fn parse_check(d: Dialect, v: &Value, negate: bool, ctx: &str) -> Result<Check, 
     let ctx = format!("{ctx}, {kind}");
     let name = |key: &str| -> Result<String, String> {
         let n = get_str(spec, key, &ctx)?;
-        quote_ident(d, &n, &ctx)?; // validate only; the runtime binds the raw name as a parameter
-        Ok(n)
+        quote_ident(d, &n, &ctx)?; // validate only; the runtime binds the name as a parameter
+        Ok(db_name(d, &n))
     };
     let neg = if negate { "not " } else { "" };
     match kind {
@@ -919,6 +928,19 @@ mod tests {
         for change in ["{tag: ''}", "{tag: {}}", "{tag: {tag: ok, typo: x}}"] {
             assert!(cs(Dialect::Sqlite, &format!("id: bad\nauthor: a\nchanges: [{change}]\n")).is_err(), "{change}");
         }
+    }
+
+    #[test]
+    fn postgres_identifiers_are_folded_to_lower_case_like_the_orm_writes_them() {
+        let y = "id: 1\nauthor: a\nchanges:\n  - createTable:\n      tableName: Auction\n      columns:\n        - column: {name: startPrice, type: bigint}\n  - createIndex: {tableName: Auction, indexName: idxStartPrice, columns: [startPrice]}\n";
+        let pg = cs(Dialect::Postgres, y).unwrap().unwrap();
+        let sql = pg.stmts.join("\n");
+        assert!(sql.contains("\"auction\"") && sql.contains("\"startprice\"") && sql.contains("\"idxstartprice\""), "{sql}");
+        assert!(!sql.contains("startPrice") && !sql.contains("Auction"), "{sql}");
+        let my = cs(Dialect::Mysql, y).unwrap().unwrap().stmts.join("\n");
+        assert!(my.contains("`startPrice`") && my.contains("`Auction`"), "{my}");
+        let lite = cs(Dialect::Sqlite, y).unwrap().unwrap().stmts.join("\n");
+        assert!(lite.contains("\"startPrice\""), "{lite}");
     }
 
     #[test]

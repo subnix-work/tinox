@@ -5109,6 +5109,21 @@ fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tin
         DeclKind::Class(class) if class.name == "Main" => Some(class),
         _ => None,
     });
+    // @Auth("bearer"/"basic") hands the credential to `class AuthValidator { fnc validate(authType: String,
+    // credential: String) -> Bool }`. Without that class in the program the generated guard rejects every request,
+    // which looks like a wrong token and not like a missing class (#742).
+    let guarded: Vec<_> = ann_result.route_entries.iter().filter(|r| r.auth_type.is_some()).collect();
+    if let Some(first) = guarded.first() {
+        let has_validator = all_classes.iter().any(|decl| matches!(&decl.node,
+            DeclKind::Class(class) if class.name == "AuthValidator" && class.methods.iter().any(|m| m.name == "validate")));
+        if !has_validator {
+            return Err(annotation_error(&[first.class_name.as_str()], format!(
+                "{} route(s) use @Auth (first: '{}.{}'), but the program defines no AuthValidator, so every request would be \
+                 rejected with 401. Add `class AuthValidator {{ fnc validate(authType: String, credential: String) -> Bool }}` \
+                 and make sure the entry file imports it",
+                guarded.len(), first.class_name, first.method_name)));
+        }
+    }
     let managed = main_class.is_some_and(|c| c.annotations.iter().any(|a| a.name == "Service"));
     if managed {
         if !ann_result.cli_commands.is_empty() || !ann_result.tinoxui_apps.is_empty() {

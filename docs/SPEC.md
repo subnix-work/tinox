@@ -896,6 +896,13 @@ routes: `@Produces("...")`, `@Consumes("...")`, `@Auth("bearer"|"basic")`,
 that waits on slow I/O (its own bounded pool, so other routes keep answering;
 see [docs/blocking-routes.md](blocking-routes.md)).
 
+`@Auth("bearer"|"basic")` checks the `Authorization` header scheme and then calls
+`AuthValidator::validate(authType: String, credential: String) -> Bool` with the scheme in lower case and the
+credential after `Bearer ` / `Basic `; `false` answers 401. The program must define
+`class AuthValidator { fnc validate(authType: String, credential: String) -> Bool }` and the entry file must import
+it, otherwise compilation fails (the guard would reject every request). The validator is a static method, so it cannot
+use injected components; read secrets from the environment.
+
 `@Http3RestController(port, cert, key)` routes the exact same
 `@GET`/`@PathParam`/etc. machinery over HTTP/3 (QUIC) instead of plain
 TCP — the parameter-binding/auto-serialize codegen is shared between both.
