@@ -4,6 +4,10 @@ All notable changes to Tinox are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `@Inject` on a field of a class without a component scope (`@ApplicationComponent`, `@Startup`, `@HttpRequestScoped`) is a compile error. It used to compile and leave the field `null` (#736). Add the scope annotation to the owning class.
+
 ## [2.9.11] - 2026-11-28
 
 Every package is republished for compiler 2.9.11 (patch version bump).
