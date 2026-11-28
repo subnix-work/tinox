@@ -1,5 +1,5 @@
 [package]
-compiler = "2.9.10"
+compiler = "2.9.11"
 name = "websocket"
-version = "1.1.14"
+version = "1.1.15"
 description = "tinox.core.websocket, split out of the bundled stdlib as a standalone tinox-central package."
