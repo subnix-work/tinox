@@ -4,6 +4,14 @@ All notable changes to Tinox are documented in this file.
 
 ## [Unreleased]
 
+## [2.9.11] - 2026-11-28
+
+Every package is republished for compiler 2.9.11 (patch version bump).
+
+### Fixed
+
+- `@Amqp091Consumer` and `@Amqp10Consumer` ran their handler on a bare object, so the `@Inject` fields of a consumer that is an `@ApplicationComponent` stayed null and the first use crashed (#737). The consumer now runs on the shared singleton, as a `@WebsocketEndpoint` already did.
+
 ## [2.9.10] - 2026-11-28
 
 **Notable change:** the Tinox garbage collector is much faster with many threads and large live heaps. Every package is republished for compiler 2.9.10 (patch version bump).

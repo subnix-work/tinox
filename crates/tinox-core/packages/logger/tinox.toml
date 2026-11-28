@@ -1,5 +1,5 @@
 [package]
-compiler = "2.9.10"
+compiler = "2.9.11"
 name = "logger"
-version = "1.1.11"
+version = "1.1.12"
 description = "tinox.core.logger, bundled with the compiler and also available as a standalone tinox-central package."

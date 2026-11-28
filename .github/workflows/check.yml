@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: subnix-work/jgrep-tinox
-          ref: 1b432acfdab8d775712a8b090be8fb0eb58909b0 # main, as of 2026-11-28 (v1.0.22, compiler 2.9.10)
+          ref: ed15a67197cbf04f67c1a20e55c32736fb592903 # main, as of 2026-11-28 (v1.0.23, compiler 2.9.11)
           path: jgrep-tinox
 
       - name: Install system toolchain

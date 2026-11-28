@@ -1,4 +1,4 @@
 [package]
-compiler = "2.9.10"
+compiler = "2.9.11"
 name = "concurrent_eval"
 version = "0.0.0"
