@@ -4033,6 +4033,22 @@ tr_done_{idx}:"#).unwrap();
         }
     }
 
+    /// Instance a generated per-connection/consumer loop runs its callbacks on: the shared singleton
+    /// (injection included) for an `@ApplicationComponent`/`@Startup` class, a fresh object with
+    /// field defaults otherwise.
+    pub(super) fn emit_callback_instance(&mut self, class_name: &str, inst_size: i64) {
+        let shared = self.di_components.iter().any(|component|
+            component.class_name == class_name
+                && matches!(component.scope, DiScope::Application | DiScope::Startup));
+        if shared {
+            writeln!(&mut self.lambda_ir, "  %inst = call i64* @{class_name}_di_get()").unwrap();
+        } else {
+            writeln!(&mut self.lambda_ir, "  %raw = call i8* @tinox_alloc(i64 {inst_size})").unwrap();
+            writeln!(&mut self.lambda_ir, "  %inst = bitcast i8* %raw to i64*").unwrap();
+            self.emit_field_defaults(class_name, "%inst");
+        }
+    }
+
     fn emit_field_defaults(&mut self, class_name: &str, inst_reg: &str) {
         let fields = match self.struct_layouts.get(class_name) {
             Some(f) => f.clone(),
@@ -4833,9 +4849,7 @@ tr_done_{idx}:"#).unwrap();
             writeln!(&mut self.lambda_ir, "  ret i64 3").unwrap();
 
             writeln!(&mut self.lambda_ir, "consumer_ready:").unwrap();
-            writeln!(&mut self.lambda_ir, "  %raw = call i8* @tinox_alloc(i64 {inst_size})").unwrap();
-            writeln!(&mut self.lambda_ir, "  %inst = bitcast i8* %raw to i64*").unwrap();
-            self.emit_field_defaults(&c.class_name, "%inst");
+            self.emit_callback_instance(&c.class_name, inst_size);
             writeln!(&mut self.lambda_ir, "  br label %recv_loop").unwrap();
 
             writeln!(&mut self.lambda_ir, "recv_loop:").unwrap();

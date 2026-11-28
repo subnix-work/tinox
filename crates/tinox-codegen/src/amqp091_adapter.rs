@@ -215,13 +215,7 @@ impl CodeGen {
             writeln!(&mut self.lambda_ir, "  ret i64 4").unwrap();
 
             writeln!(&mut self.lambda_ir, "consumer_ready:").unwrap();
-            writeln!(
-                &mut self.lambda_ir,
-                "  %raw = call i8* @tinox_alloc(i64 {inst_size})"
-            )
-            .unwrap();
-            writeln!(&mut self.lambda_ir, "  %inst = bitcast i8* %raw to i64*").unwrap();
-            self.emit_field_defaults(&c.class_name, "%inst");
+            self.emit_callback_instance(&c.class_name, inst_size);
             writeln!(&mut self.lambda_ir, "  br label %recv_loop").unwrap();
 
             writeln!(&mut self.lambda_ir, "recv_loop:").unwrap();
