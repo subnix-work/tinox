@@ -1,0 +1,15 @@
+// Regression for #706 (nullable JsonValue? segfault) and #749 (null serialized as 0 / "").
+// expect: {"id":1,"after":{"a":1},"n":5,"s":"x"}
+// expect: {"id":2,"after":null,"n":null,"s":null}
+import tinox.core.json
+import Item
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        println(Json::serialize(Item { id: 1, after: Json::parse("{\"a\":1}"), n: 5, s: "x" }))
+        println(Json::serialize(Item { id: 2, after: null, n: null, s: null }))
+        return 0
+    }
+}

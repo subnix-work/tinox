@@ -41,11 +41,13 @@ namespace tinox.core.amqp10
         var windowEdge: Int64
         var windowSeq: Int64
         var received: Int64
+        // the peer's next-outgoing-id from its begin: where next-incoming-id started (#746)
+        var firstIncoming: Int64
         var taken: Int64
 
         fn create(capacity: Int64) -> Amqp10Inbox
         {
-            return Amqp10Inbox { frames: channel, permits: Semaphore::new(capacity), capacity: capacity, failure: "", failureSeen: false, flowSeq: 0, flowCredit: 0, slot: -1, windowEdge: -1, windowSeq: 0, received: 0, taken: 0 }
+            return Amqp10Inbox { frames: channel, permits: Semaphore::new(capacity), capacity: capacity, failure: "", failureSeen: false, flowSeq: 0, flowCredit: 0, slot: -1, windowEdge: -1, windowSeq: 0, received: 0, firstIncoming: 0, taken: 0 }
         }
 
         // Called by the dispatcher only. Returns false when the inbox overflowed (and is now failed).

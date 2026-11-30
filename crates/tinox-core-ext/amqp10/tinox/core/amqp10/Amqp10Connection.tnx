@@ -126,7 +126,7 @@ namespace tinox.core.amqp10
             Amqp10::writeFrame(conn, 0, 0, openBody)
 
             // --- receive open ---
-            const f = Amqp10::readFrame(conn)
+            const f = Amqp10::readHandshakeFrame(conn)
             if (f.frameType != 0) {
                 httpConnClose(conn)
                 return Amqp10Connection { conn: -1, maxFrameSize: 0, channelMax: 0, errorMessage: "expected AMQP frame (type=0), got frameType=" + f.frameType.toString(), host: host, port: port, user: user, pass: pass, idleTimeoutMs: 0, heartbeatRunning: false, heartbeatHandle: -1, nextChannelId: 1, router: Amqp10Router::create(), dispatcherHandle: -1 }

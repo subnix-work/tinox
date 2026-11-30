@@ -2103,7 +2103,10 @@ static int telemetry_wait(int fd, short events, int64_t deadline) {
         return rc > 0 && (p.revents & events);
     }
 }
-static int telemetry_export(const TinoxTelemetryContext* c) {
+// Returns 1 on success, 0 when the failure happened after the request left (the collector may
+// already hold the span, so it must not be sent again) and -1 when the collector provably did
+// not receive the whole request (connect or send failed): only that case may be retried (#725).
+static int telemetry_export_once(const TinoxTelemetryContext* c) {
     char body[1536], req[2048];
     int64_t end = c->start + c->monotonic; // queued monotonic stores elapsed ns
     int n = snprintf(body, sizeof(body),
@@ -2120,7 +2123,7 @@ static int telemetry_export(const TinoxTelemetryContext* c) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (fd < 0) return 0;
     int64_t deadline = telemetry_clock(CLOCK_MONOTONIC) + 200000000;
-    int ok = 0;
+    int ok = -1;
     if (connect(fd, (struct sockaddr*)&telemetry_collector, sizeof(telemetry_collector)) < 0 && errno != EINPROGRESS) goto done;
     if (!telemetry_wait(fd, POLLOUT, deadline)) goto done;
     int error = 0; socklen_t error_len = sizeof(error);
@@ -2133,6 +2136,7 @@ static int telemetry_export(const TinoxTelemetryContext* c) {
         if (sent <= 0) goto done;
         off += (size_t)sent;
     }
+    ok = 0;
     char response[256]; off = 0;
     while (off < sizeof(response) - 1) {
         if (!telemetry_wait(fd, POLLIN, deadline)) goto done;
@@ -2149,6 +2153,11 @@ static int telemetry_export(const TinoxTelemetryContext* c) {
  done:
     close(fd);
     return ok;
+}
+static int telemetry_export(const TinoxTelemetryContext* c) {
+    int r = telemetry_export_once(c);
+    if (r < 0) r = telemetry_export_once(c); // one retry, only when nothing was delivered
+    return r > 0;
 }
 static void* telemetry_worker(void* unused) {
     (void)unused;
@@ -11601,6 +11610,18 @@ int64_t* httpConnReadN(int64_t conn, int64_t n) {
     return nh;
 }
 
+// Cancellation point for blocking connection reads: waits until the conn has data (or its TLS
+// layer has buffered bytes) while honouring scope deadlines/cancellation, like taskWaitReadable.
+// On cancellation it leaves the pending error set and returns (#748).
+void httpConnAwaitReadable(int64_t conn) {
+    if (conn <= 0) return;
+    TinoxConn* c = (TinoxConn*)(intptr_t)conn;
+#ifdef TINOX_TLS
+    if (c->ssl && SSL_pending((SSL*)c->ssl) > 0) return;
+#endif
+    taskWaitReadable((int64_t)c->fd);
+}
+
 // Writes a byte array (values 0..255 per slot) completely to the conn.
 // Return value: bytes written (== len) or -1 for an invalid handle.
 int64_t httpConnWriteBytes(int64_t conn, int64_t* arr) {
@@ -13314,9 +13335,24 @@ static const char* http_status_text(int64_t code) {
         case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
+        case 406: return "Not Acceptable";
+        case 408: return "Request Timeout";
+        case 409: return "Conflict";
+        case 410: return "Gone";
+        case 413: return "Payload Too Large";
         case 415: return "Unsupported Media Type";
+        case 422: return "Unprocessable Entity";
+        case 429: return "Too Many Requests";
         case 500: return "Internal Server Error";
-        default:  return "OK";
+        case 501: return "Not Implemented";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
+        case 504: return "Gateway Timeout";
+        case 202: return "Accepted";
+        case 301: return "Moved Permanently";
+        case 302: return "Found";
+        case 304: return "Not Modified";
+        default:  return code >= 400 ? "Error" : "OK";
     }
 }
 

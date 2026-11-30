@@ -1,0 +1,21 @@
+// Regression for #750: a JsonValue field must keep the parsed value on deserialization.
+// expect: true
+// expect: 200
+// expect: false
+// expect: true
+import tinox.core.json
+import Evt
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const e: Evt = Json::deserialize<Evt>("{\"id\":\"c\",\"httpStatus\":200}")
+        println(e.httpStatus.isInt())
+        println(e.httpStatus.getInt())
+        println(e.httpStatus.isNull())
+        const n: Evt = Json::deserialize<Evt>("{\"id\":\"c\",\"httpStatus\":null}")
+        println(n.httpStatus.isNull())
+        return 0
+    }
+}

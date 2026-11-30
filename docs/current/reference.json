@@ -961,6 +961,7 @@
     "hmacSha256Hash": "(data: String) -> String",
     "httpBody": "(v: Any) -> String",
     "httpClearHeaders": "(v: Any) -> Nothing",
+    "httpConnAwaitReadable": "(conn: Int64) -> Nothing",
     "httpConnClearRecvTimeout": "(conn: Int64) -> Nothing",
     "httpConnClose": "(conn: Int64) -> Nothing",
     "httpConnFromFd": "(fd: Int64) -> Int64",

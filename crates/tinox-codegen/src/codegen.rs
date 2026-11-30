@@ -1487,7 +1487,7 @@ impl CodeGen {
         match ty {
             Type::Named(n) => Some(n.clone()),
             Type::Generic { name, .. } => Some(name.clone()),
-            Type::Mutable(inner) | Type::Ref(inner) => Self::extract_class_type_name(inner),
+            Type::Mutable(inner) | Type::Ref(inner) | Type::Nullable(inner) => Self::extract_class_type_name(inner),
             _ => None,
         }
     }
@@ -2274,7 +2274,7 @@ impl CodeGen {
         }
         writeln!(&mut self.ir, "declare void @printStackTrace()").unwrap();
         writeln!(&mut self.ir, "declare i64 @now()").unwrap();
-        for name in ["taskCancel", "taskDetach", "taskSetDeadline", "taskWaitReadable"] {
+        for name in ["taskCancel", "taskDetach", "taskSetDeadline", "taskWaitReadable", "httpConnAwaitReadable"] {
             writeln!(&mut self.ir, "declare void @{name}(i64)").unwrap();
         }
         for name in ["taskCheckCancellation", "taskRequestShutdown"] {
@@ -7858,6 +7858,31 @@ tr_done_{idx}:"#).unwrap();
 
                 let marker = field_class_types.get(field_name).cloned();
 
+                // A nullable field holding null (a 0 slot: pointer null, or the
+                // 0 sentinel of a nullable scalar) is written as JSON `null`
+                // instead of `0` / `""` (#749).
+                let nullable_null_end = if matches!(
+                    self.struct_field_decl_types.get(&class_name).and_then(|m| m.get(field_name)),
+                    Some(Type::Nullable(_))
+                ) && !matches!(llvm_ty.as_str(), "float" | "double" | "i1") {
+                    let n = self.temp();
+                    let id = n.trim_start_matches('%').to_string();
+                    let is_null = self.temp();
+                    let nl = format!("str{}", self.strings.len());
+                    self.strings.insert(nl.clone(), "null".into());
+                    writeln!(&mut self.ir, "  {is_null} = icmp eq i64 {raw}, 0").unwrap();
+                    writeln!(&mut self.ir, "  br i1 {is_null}, label %jn_{id}, label %jv_{id}").unwrap();
+                    writeln!(&mut self.ir, "jn_{id}:").unwrap();
+                    let np = self.temp();
+                    writeln!(&mut self.ir, "  {np} = getelementptr [5 x i8], [5 x i8]* @{nl}, i64 0, i64 0").unwrap();
+                    writeln!(&mut self.ir, "  call void @jsonBuilderAddRaw(i8* {builder}, i8* {key_ptr}, i8* {np})").unwrap();
+                    writeln!(&mut self.ir, "  br label %jd_{id}").unwrap();
+                    writeln!(&mut self.ir, "jv_{id}:").unwrap();
+                    Some(id)
+                } else {
+                    None
+                };
+
                 match llvm_ty.as_str() {
                     // A Map<String, String> field (e.g. every Kubernetes-style
                     // resource's labels/annotations) is ALSO "i8*" at this flat
@@ -7989,6 +8014,10 @@ tr_done_{idx}:"#).unwrap();
                         // i64, i32, etc.
                         writeln!(&mut self.ir, "  call void @jsonBuilderAddInt(i8* {builder}, i8* {key_ptr}, i64 {raw})").unwrap();
                     }
+                }
+                if let Some(id) = nullable_null_end {
+                    writeln!(&mut self.ir, "  br label %jd_{id}").unwrap();
+                    writeln!(&mut self.ir, "jd_{id}:").unwrap();
                 }
             }
 
@@ -8129,6 +8158,15 @@ tr_done_{idx}:"#).unwrap();
                         let as_i64 = self.temp();
                         writeln!(&mut self.ir, "  {b32}    = call i32 @jsonGetBoolField(i64* %json_val, i8* {key_ptr})").unwrap();
                         writeln!(&mut self.ir, "  {as_i64} = zext i32 {b32} to i64").unwrap();
+                        Some(as_i64)
+                    }
+                    // A JsonValue field keeps the parsed sub-tree as-is (#750); it used to be left null,
+                    // so numbers and nulls were indistinguishable after deserialization.
+                    "i64*" if marker.as_deref() == Some("JsonValue") => {
+                        let sub = self.temp();
+                        let as_i64 = self.temp();
+                        writeln!(&mut self.ir, "  {sub} = call i64* @jsonGetField(i64* %json_val, i8* {key_ptr})").unwrap();
+                        writeln!(&mut self.ir, "  {as_i64} = ptrtoint i64* {sub} to i64").unwrap();
                         Some(as_i64)
                     }
                     "i64*" if marker.as_deref() == Some("Array:String") => {
@@ -16012,6 +16050,12 @@ tr_done_{idx}:"#).unwrap();
         }
     }
 
+    /// Bare-name calls that can never raise a Tinox error (builtins and
+    /// compiler intrinsics); every other bare name may be a closure variable.
+    fn is_nonthrowing_intrinsic(name: &str) -> bool {
+        name.starts_with("__") || matches!(name, "println" | "print" | "eprintln" | "eprint" | "len" | "str" | "panic" | "exit" | "sleep" | "sleep_ms")
+    }
+
     /// Companion of `stmt_may_throw` for expressions. Call resolution:
     ///   - free call `name(...)`   → throws iff `name` ∈ tf OR `name` ∈ tm
     ///     (the latter covers issue #149 stage 2's same-class bare `fnc`
@@ -16041,10 +16085,16 @@ tr_done_{idx}:"#).unwrap();
                     // `analyze_throw_effects`), so this is a safe
                     // over-approximation even for bare names that turn out
                     // to be something else entirely (lambda var, etc.).
+                    // An identifier that is neither a known throwing function
+                    // nor a method may be a function-typed variable (closure
+                    // parameter/local, #753): a closure body can `throw`, so
+                    // the call is treated as may-throw and gets the post-call
+                    // error check. Compiler intrinsics never throw.
                     tf.contains(name.as_str())
                         || tm.contains(name.as_str())
                         // Joining a task scope re-throws a child's failure.
                         || name == "__scope_join"
+                        || !Self::is_nonthrowing_intrinsic(name)
                         || args.iter().any(|a| Self::expr_may_throw(a, tf, tm))
                 } else {
                     true // dynamic/lambda call — cannot prove non-throwing
@@ -16131,7 +16181,7 @@ tr_done_{idx}:"#).unwrap();
         }
         collect(&source.decls, &mut fns);
 
-        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable"]
+        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable", "httpConnAwaitReadable"]
             .into_iter().map(String::from).collect();
         fn intrinsic_throwing_method_names(decls: &[tinox_parser::Decl], names: &mut HashSet<String>) {
             for decl in decls {
