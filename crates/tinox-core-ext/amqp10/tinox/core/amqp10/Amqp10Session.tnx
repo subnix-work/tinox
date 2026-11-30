@@ -104,7 +104,7 @@ namespace tinox.core.amqp10
         fn reopenWindow() -> Nothing
         {
             Semaphore::acquire(this.lock)
-            const edge = (this.router.takenOn(this.chanId) + Amqp10Session::incomingWindow()) & 4294967295
+            const edge = (this.inbox.firstIncoming + this.router.takenOn(this.chanId) + Amqp10Session::incomingWindow()) & 4294967295
             if (Amqp10Session::serialDiff(edge, this.advertisedEdge) < Amqp10Session::incomingWindow() / 2) {
                 Semaphore::release(this.lock)
                 return
@@ -140,7 +140,7 @@ namespace tinox.core.amqp10
             if (p.descriptor != 0x11) {
                 return Amqp10Session { conn: connection.conn, chanId: -1, maxFrameSize: connection.maxFrameSize, errorMessage: "expected begin (0x11), got descriptor=" + p.descriptor.toString(), nextLinkHandle: 0, inbox: inbox, router: connection.router, nextOutgoing: 0, lock: Semaphore::new(1), advertisedEdge: Amqp10Session::incomingWindow() }
             }
-            return Amqp10Session { conn: connection.conn, chanId: chanId, maxFrameSize: connection.maxFrameSize, errorMessage: "", nextLinkHandle: 0, inbox: inbox, router: connection.router, nextOutgoing: 0, lock: Semaphore::new(1), advertisedEdge: Amqp10Session::incomingWindow() }
+            return Amqp10Session { conn: connection.conn, chanId: chanId, maxFrameSize: connection.maxFrameSize, errorMessage: "", nextLinkHandle: 0, inbox: inbox, router: connection.router, nextOutgoing: 0, lock: Semaphore::new(1), advertisedEdge: (inbox.firstIncoming + Amqp10Session::incomingWindow()) & 4294967295 }
         }
 
         /*

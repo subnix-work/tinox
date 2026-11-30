@@ -1,0 +1,10 @@
+import tinox.core.json
+
+@JsonSerializable
+class Item
+{
+    var id: Int64
+    var after: JsonValue?
+    var n: Int64?
+    var s: String?
+}

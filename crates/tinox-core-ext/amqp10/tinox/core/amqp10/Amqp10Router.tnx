@@ -148,8 +148,53 @@ namespace tinox.core.amqp10
             if (this.routeLinkFrame(p, f, s)) {
                 return true
             }
+            if (p.descriptor == 0x17) {
+                // A session `end` (e.g. amqp:not-found for an attach to a missing queue) never reaches
+                // a link's own inbox: fail the links of this session so their waiters see it (#747).
+                this.failSessionLinks(this.sessionChans[s], Amqp10Router::endReason(p))
+            }
             this.sessionInboxes[s].post(f)
             return true
+        }
+
+        fn failSessionLinks(sessionChan: Int64, reason: String) -> Nothing
+        {
+            for i in 0..this.linkInboxes.len() {
+                if (this.linkSessions[i] == sessionChan && this.linkActive[i]) {
+                    this.linkInboxes[i].fail(reason)
+                }
+            }
+        }
+
+        // "condition: description" of the error in an `end` performative, a generic text without one.
+        fn endReason(p: Amqp10Performative) -> String
+        {
+            var items: List<Amqp10Value> = []
+            if (p.fields.len() > 0) {
+                match p.fields[0] {
+                    DescribedVal(d) => {
+                        match d.value {
+                            ListVal(l) => { items = l }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            var text: String = "session ended by the broker"
+            if (items.len() > 0) {
+                match items[0] {
+                    SymbolVal(c) => { text = c }
+                    _ => {}
+                }
+            }
+            if (items.len() > 1) {
+                match items[1] {
+                    StrVal(d) => { text = text + ": " + d }
+                    _ => {}
+                }
+            }
+            return text
         }
 
         // Index of the session a frame belongs to, -1 when none. A `begin` (0x11) is matched by the
@@ -184,6 +229,13 @@ namespace tinox.core.amqp10
         {
             if (p.descriptor == 0x11 && p.fields.len() > 2) {
                 // the peer's initial incoming-window; our next-outgoing-id was 0 when we sent begin
+                // The peer's next-outgoing-id is where our next-incoming-id starts: brokers such as
+                // RabbitMQ 4.1 begin at 2^32-4, and a flow with next-incoming-id 0 ends the session (#746).
+                const peerNextOut = Amqp10Router::uint(p.fields[1])
+                if (peerNextOut >= 0) {
+                    this.sessionInboxes[s].received = peerNextOut
+                    this.sessionInboxes[s].firstIncoming = peerNextOut
+                }
                 const w = Amqp10Router::uint(p.fields[2])
                 if (w >= 0) {
                     this.sessionInboxes[s].windowEdge = w

@@ -11601,6 +11601,18 @@ int64_t* httpConnReadN(int64_t conn, int64_t n) {
     return nh;
 }
 
+// Cancellation point for blocking connection reads: waits until the conn has data (or its TLS
+// layer has buffered bytes) while honouring scope deadlines/cancellation, like taskWaitReadable.
+// On cancellation it leaves the pending error set and returns (#748).
+void httpConnWaitReadable(int64_t conn) {
+    if (conn <= 0) return;
+    TinoxConn* c = (TinoxConn*)(intptr_t)conn;
+#ifdef TINOX_TLS
+    if (c->ssl && SSL_pending((SSL*)c->ssl) > 0) return;
+#endif
+    taskWaitReadable((int64_t)c->fd);
+}
+
 // Writes a byte array (values 0..255 per slot) completely to the conn.
 // Return value: bytes written (== len) or -1 for an invalid handle.
 int64_t httpConnWriteBytes(int64_t conn, int64_t* arr) {

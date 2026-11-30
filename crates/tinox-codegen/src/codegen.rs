@@ -1487,7 +1487,7 @@ impl CodeGen {
         match ty {
             Type::Named(n) => Some(n.clone()),
             Type::Generic { name, .. } => Some(name.clone()),
-            Type::Mutable(inner) | Type::Ref(inner) => Self::extract_class_type_name(inner),
+            Type::Mutable(inner) | Type::Ref(inner) | Type::Nullable(inner) => Self::extract_class_type_name(inner),
             _ => None,
         }
     }
@@ -2274,7 +2274,7 @@ impl CodeGen {
         }
         writeln!(&mut self.ir, "declare void @printStackTrace()").unwrap();
         writeln!(&mut self.ir, "declare i64 @now()").unwrap();
-        for name in ["taskCancel", "taskDetach", "taskSetDeadline", "taskWaitReadable"] {
+        for name in ["taskCancel", "taskDetach", "taskSetDeadline", "taskWaitReadable", "httpConnWaitReadable"] {
             writeln!(&mut self.ir, "declare void @{name}(i64)").unwrap();
         }
         for name in ["taskCheckCancellation", "taskRequestShutdown"] {
@@ -7858,6 +7858,31 @@ tr_done_{idx}:"#).unwrap();
 
                 let marker = field_class_types.get(field_name).cloned();
 
+                // A nullable field holding null (a 0 slot: pointer null, or the
+                // 0 sentinel of a nullable scalar) is written as JSON `null`
+                // instead of `0` / `""` (#749).
+                let nullable_null_end = if matches!(
+                    self.struct_field_decl_types.get(&class_name).and_then(|m| m.get(field_name)),
+                    Some(Type::Nullable(_))
+                ) && !matches!(llvm_ty.as_str(), "float" | "double" | "i1") {
+                    let n = self.temp();
+                    let id = n.trim_start_matches('%').to_string();
+                    let is_null = self.temp();
+                    let nl = format!("str{}", self.strings.len());
+                    self.strings.insert(nl.clone(), "null".into());
+                    writeln!(&mut self.ir, "  {is_null} = icmp eq i64 {raw}, 0").unwrap();
+                    writeln!(&mut self.ir, "  br i1 {is_null}, label %jn_{id}, label %jv_{id}").unwrap();
+                    writeln!(&mut self.ir, "jn_{id}:").unwrap();
+                    let np = self.temp();
+                    writeln!(&mut self.ir, "  {np} = getelementptr [5 x i8], [5 x i8]* @{nl}, i64 0, i64 0").unwrap();
+                    writeln!(&mut self.ir, "  call void @jsonBuilderAddRaw(i8* {builder}, i8* {key_ptr}, i8* {np})").unwrap();
+                    writeln!(&mut self.ir, "  br label %jd_{id}").unwrap();
+                    writeln!(&mut self.ir, "jv_{id}:").unwrap();
+                    Some(id)
+                } else {
+                    None
+                };
+
                 match llvm_ty.as_str() {
                     // A Map<String, String> field (e.g. every Kubernetes-style
                     // resource's labels/annotations) is ALSO "i8*" at this flat
@@ -7989,6 +8014,10 @@ tr_done_{idx}:"#).unwrap();
                         // i64, i32, etc.
                         writeln!(&mut self.ir, "  call void @jsonBuilderAddInt(i8* {builder}, i8* {key_ptr}, i64 {raw})").unwrap();
                     }
+                }
+                if let Some(id) = nullable_null_end {
+                    writeln!(&mut self.ir, "  br label %jd_{id}").unwrap();
+                    writeln!(&mut self.ir, "jd_{id}:").unwrap();
                 }
             }
 
@@ -16143,7 +16172,7 @@ tr_done_{idx}:"#).unwrap();
         }
         collect(&source.decls, &mut fns);
 
-        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable"]
+        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable", "httpConnWaitReadable"]
             .into_iter().map(String::from).collect();
         fn intrinsic_throwing_method_names(decls: &[tinox_parser::Decl], names: &mut HashSet<String>) {
             for decl in decls {
