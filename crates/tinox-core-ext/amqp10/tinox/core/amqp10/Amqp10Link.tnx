@@ -295,7 +295,100 @@ namespace tinox.core.amqp10
          */
         fn publish(body: List<Int64>, contentType: String) -> Nothing
         {
-            this.publishCore(body, contentType, Amqp10Value::NullVal)
+            this.publishCore(Amqp10::encodeMessageBody(body, contentType), Amqp10Value::NullVal, true)
+        }
+
+        /*
+         * Like publish(), with message-id, durable flag and application properties (issue #745).
+         * `appProps` is a flat key,value,... list of strings (e.g. ["traceparent", tp]); an empty
+         * messageId stays unset. Still fire-and-forget; see publishConfirmedWith() for the confirmed one.
+         */
+        fn publishWith(body: List<Int64>, contentType: String, messageId: String, durable: Bool, appProps: List<String>) -> Nothing
+        {
+            this.publishCore(Amqp10::encodeMessage(body, contentType, messageId, "", durable, appProps), Amqp10Value::NullVal, true)
+        }
+
+        /*
+         * Publisher confirm (issue #744): sends the message unsettled and waits for the broker's
+         * disposition. Returns "" when the broker accepted it, otherwise the reason (rejected /
+         * released / modified, a failed link, session end or lost connection). Waiting is a
+         * cancellation point. The disposition is read from the session inbox, so confirmed publishes
+         * must be driven by one task per session, and delivery ids are per link here (use one
+         * confirming sender link per session).
+         */
+        fn publishConfirmed(body: List<Int64>, contentType: String) -> String
+        {
+            return this.publishConfirmedWith(body, contentType, "", false, [])
+        }
+
+        fn publishConfirmedWith(body: List<Int64>, contentType: String, messageId: String, durable: Bool, appProps: List<String>) -> String
+        {
+            const id: Int64 = this.deliveryCount
+            this.errorMessage = ""
+            this.publishCore(Amqp10::encodeMessage(body, contentType, messageId, "", durable, appProps), Amqp10Value::NullVal, false)
+            if (this.errorMessage.len() > 0) {
+                return this.errorMessage
+            }
+            return this.awaitOutcome(id)
+        }
+
+        // Waits for the disposition covering delivery `id` (role receiver) and maps its state.
+        fn awaitOutcome(id: Int64) -> String
+        {
+            while true {
+                const f = this.sessionInbox.take()
+                if (f.frameType != 0) {
+                    return "publish not confirmed: " + this.sessionInbox.why(f)
+                }
+                const p = Amqp10::decodePerformative(f.body)
+                if (p.descriptor == 0x17) {
+                    return "publish not confirmed: session ended by the broker"
+                }
+                if (p.descriptor == 0x15 && Amqp10Link::covers(p.fields, id)) {
+                    return Amqp10Link::outcomeText(p.fields)
+                }
+            }
+            return ""
+        }
+
+        // true when a disposition (fields: role, first, last, settled, state) is from the receiver
+        // side and its first..last range (last null = first) contains `id`.
+        fnc covers(fields: List<Amqp10Value>, id: Int64) -> Bool
+        {
+            if (fields.len() < 2) {
+                return false
+            }
+            var fromReceiver: Bool = false
+            match fields[0] { BoolVal(r) => { fromReceiver = r } _ => {} }
+            if (!fromReceiver) {
+                return false
+            }
+            var first: Int64 = -1
+            match fields[1] { UIntVal(n) => { first = n } _ => {} }
+            var last: Int64 = first
+            if (fields.len() > 2) {
+                match fields[2] { UIntVal(n) => { last = n } _ => {} }
+            }
+            return id >= first && id <= last
+        }
+
+        // "" for accepted (0x24), else a description of the outcome in a disposition's state field.
+        fnc outcomeText(fields: List<Amqp10Value>) -> String
+        {
+            if (fields.len() > 4) {
+                match fields[4]
+                {
+                    DescribedVal(d) => {
+                        if (d.descriptor == 0x24) { return "" }
+                        if (d.descriptor == 0x25) { return "publish rejected by the broker" }
+                        if (d.descriptor == 0x26) { return "publish released by the broker" }
+                        if (d.descriptor == 0x27) { return "publish modified by the broker" }
+                        return "publish not accepted (outcome 0x" + d.descriptor.toString() + ")"
+                    }
+                    _ => {}
+                }
+            }
+            return "publish settled without an outcome"
         }
 
         /*
@@ -316,10 +409,10 @@ namespace tinox.core.amqp10
                 Amqp10Value::BinaryVal(txnId),
                 Amqp10Value::NullVal
             ]) }
-            this.publishCore(body, contentType, Amqp10Value::DescribedVal(txnState))
+            this.publishCore(Amqp10::encodeMessageBody(body, contentType), Amqp10Value::DescribedVal(txnState), true)
         }
 
-        fn publishCore(body: List<Int64>, contentType: String, txnState: Amqp10Value) -> Nothing
+        fn publishCore(msgBytes: List<Int64>, txnState: Amqp10Value, settled: Bool) -> Nothing
         {
             if (this.sendCredit() <= 0) {
                 this.awaitSendCredit()
@@ -328,7 +421,6 @@ namespace tinox.core.amqp10
                 }
             }
 
-            const msgBytes = Amqp10::encodeMessageBody(body, contentType)
             const deliveryTag = Amqp10::deliveryTagBytes(this.deliveryCount)
 
             // A rough but safe overhead buffer for the transfer
@@ -366,7 +458,7 @@ namespace tinox.core.amqp10
                     Amqp10Value::UIntVal(this.deliveryCount),
                     Amqp10Value::BinaryVal(deliveryTag),
                     Amqp10Value::UIntVal(0),      // message-format
-                    Amqp10Value::BoolVal(true),   // settled
+                    Amqp10Value::BoolVal(settled), // settled (false: publisher confirm, #744)
                     Amqp10Value::BoolVal(more),
                     Amqp10Value::UByteVal(0),     // rcv-settle-mode: first
                     txnState                      // state (issue 79: TransactionalState or NullVal)
@@ -439,7 +531,7 @@ namespace tinox.core.amqp10
         // when a body section (data / amqp-value) was found, else ok == false with the reason.
         fnc readSections(restBytes: List<Int64>, deliveryId: Int64) -> Amqp10Message
         {
-            const msg = Amqp10Message { body: [], contentType: "", deliveryId: deliveryId, ok: false, errorMessage: "no recognized body section (data/amqp-value) found in the transfer" }
+            const msg = Amqp10Message { body: [], contentType: "", messageId: "", correlationId: "", durable: false, appProps: [], deliveryId: deliveryId, ok: false, errorMessage: "no recognized body section (data/amqp-value) found in the transfer" }
             const mr = Amqp10Reader::new(restBytes)
             while mr.remaining() > 0 {
                 const sv = mr.readValue()
@@ -476,9 +568,25 @@ namespace tinox.core.amqp10
                     _ => {}
                 }
             }
+            if (sd.descriptor == 0x70) {
+                match sd.value {
+                    ListVal(headerFields) => {
+                        if (headerFields.len() > 0) {
+                            match headerFields[0] { BoolVal(d) => { msg.durable = d } _ => {} }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if (sd.descriptor == 0x73) {
                 match sd.value {
                     ListVal(propFields) => {
+                        if (propFields.len() > 0) {
+                            msg.messageId = Amqp10Link::idText(propFields[0])
+                        }
+                        if (propFields.len() > 5) {
+                            msg.correlationId = Amqp10Link::idText(propFields[5])
+                        }
                         if (propFields.len() > 6) {
                             match propFields[6] { SymbolVal(s) => { msg.contentType = s } _ => {} }
                         }
@@ -486,6 +594,41 @@ namespace tinox.core.amqp10
                     _ => {}
                 }
             }
+            if (sd.descriptor == 0x74) {
+                match sd.value {
+                    MapVal(pairs) => {
+                        var i: Int64 = 0
+                        while i + 1 < pairs.len() {
+                            msg.appProps.push(Amqp10Link::idText(pairs[i]))
+                            msg.appProps.push(Amqp10Link::idText(pairs[i + 1]))
+                            i = i + 2
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Text form of a message-id / correlation-id / application-property value (string, symbol or
+        // numeric); "" for null and shapes without a sensible text form.
+        fnc idText(v: Amqp10Value) -> String
+        {
+            match v
+            {
+                StrVal(s) => { return s }
+                SymbolVal(s) => { return s }
+                UIntVal(n) => { return n.toString() }
+                ULongVal(n) => { return n.toString() }
+                LongVal(n) => { return n.toString() }
+                IntVal(n) => { return n.toString() }
+                ShortVal(n) => { return n.toString() }
+                UShortVal(n) => { return n.toString() }
+                UByteVal(n) => { return n.toString() }
+                ByteVal(n) => { return n.toString() }
+                BoolVal(b) => { if (b) { return "true" } return "false" }
+                _ => {}
+            }
+            return ""
         }
 
         /*
@@ -502,13 +645,13 @@ namespace tinox.core.amqp10
         {
             const f = this.inbox.take()
             if (f.frameType != 0) {
-                return Amqp10Message { body: [], contentType: "", deliveryId: -1, ok: false, errorMessage: "expected AMQP frame (type=0), got frameType=" + f.frameType.toString() + ": " + this.inbox.why(f) }
+                return Amqp10Message { body: [], contentType: "", messageId: "", correlationId: "", durable: false, appProps: [], deliveryId: -1, ok: false, errorMessage: "expected AMQP frame (type=0), got frameType=" + f.frameType.toString() + ": " + this.inbox.why(f) }
             }
             const r = Amqp10Reader::new(f.body)
             const v = r.readValue()
             const descriptor: Int64 = Amqp10Link::performativeDescriptor(v)
             if (descriptor != 0x14) {
-                return Amqp10Message { body: [], contentType: "", deliveryId: -1, ok: false, errorMessage: "expected transfer (0x14), got descriptor=" + descriptor.toString() }
+                return Amqp10Message { body: [], contentType: "", messageId: "", correlationId: "", durable: false, appProps: [], deliveryId: -1, ok: false, errorMessage: "expected transfer (0x14), got descriptor=" + descriptor.toString() }
             }
             const fields: List<Amqp10Value> = Amqp10Link::performativeFields(v)
             // the transfer frame is out of the inbox: it no longer occupies our incoming window
@@ -519,7 +662,7 @@ namespace tinox.core.amqp10
                 match fields[1] { UIntVal(n) => { deliveryId = n } _ => {} }
             }
             if (Amqp10Link::hasMoreFrames(fields)) {
-                return Amqp10Message { body: [], contentType: "", deliveryId: deliveryId, ok: false, errorMessage: "multi-frame transfer (more=true) is not reassembled in v1" }
+                return Amqp10Message { body: [], contentType: "", messageId: "", correlationId: "", durable: false, appProps: [], deliveryId: deliveryId, ok: false, errorMessage: "multi-frame transfer (more=true) is not reassembled in v1" }
             }
 
             // The rest of the frame body after the performative are the

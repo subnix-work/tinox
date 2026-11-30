@@ -254,18 +254,50 @@ namespace tinox.core.amqp10
          */
         fn encodeMessageBody(body: List<Int64>, contentType: String) -> List<Int64>
         {
+            return Amqp10::encodeMessage(body, contentType, "", "", false, [])
+        }
+
+        /*
+         * Full message encoding (issue #745): optional header (durable), properties (message-id,
+         * correlation-id, content-type), application-properties (`appProps` is a flat key,value,...
+         * list of strings) and the data section. Empty messageId/correlationId stay null, a
+         * non-durable message writes no header and empty appProps no section, so a plain message is
+         * byte-identical to what encodeMessageBody always produced.
+         */
+        fn encodeMessage(body: List<Int64>, contentType: String, messageId: String, correlationId: String, durable: Bool, appProps: List<String>) -> List<Int64>
+        {
             const w = Amqp10Writer::new()
+            if (durable) {
+                const headerDesc = Amqp10Described { descriptor: 0x70, value: Amqp10Value::ListVal([Amqp10Value::BoolVal(true)]) }
+                w.writeDescribed(headerDesc)
+            }
+            var messageIdValue: Amqp10Value = Amqp10Value::NullVal
+            if (messageId.len() > 0) {
+                messageIdValue = Amqp10Value::StrVal(messageId)
+            }
+            var correlationValue: Amqp10Value = Amqp10Value::NullVal
+            if (correlationId.len() > 0) {
+                correlationValue = Amqp10Value::StrVal(correlationId)
+            }
             var propFields: List<Amqp10Value> = [
-                Amqp10Value::NullVal, // message-id
+                messageIdValue,       // message-id
                 Amqp10Value::NullVal, // user-id
                 Amqp10Value::NullVal, // to
                 Amqp10Value::NullVal, // subject
                 Amqp10Value::NullVal, // reply-to
-                Amqp10Value::NullVal, // correlation-id
+                correlationValue,     // correlation-id
                 Amqp10Value::SymbolVal(contentType)
             ]
             const propDesc = Amqp10Described { descriptor: 0x73, value: Amqp10Value::ListVal(propFields) }
             w.writeDescribed(propDesc)
+            if (appProps.len() > 0) {
+                var pairs: List<Amqp10Value> = []
+                for i in 0..appProps.len() {
+                    pairs.push(Amqp10Value::StrVal(appProps[i]))
+                }
+                const appDesc = Amqp10Described { descriptor: 0x74, value: Amqp10Value::MapVal(pairs) }
+                w.writeDescribed(appDesc)
+            }
             const dataDesc = Amqp10Described { descriptor: 0x75, value: Amqp10Value::BinaryVal(body) }
             w.writeDescribed(dataDesc)
             return w.bytes

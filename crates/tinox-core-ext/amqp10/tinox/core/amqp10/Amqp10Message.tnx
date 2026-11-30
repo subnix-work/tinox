@@ -16,6 +16,11 @@ namespace tinox.core.amqp10
         var body: List<Int64>
         var contentType: String
         var deliveryId: Int64
+        // Issue #745: empty when absent; appProps is a flat key,value,... list of strings
+        var messageId: String
+        var correlationId: String
+        var durable: Bool
+        var appProps: List<String>
         var ok: Bool
         var errorMessage: String
     }
