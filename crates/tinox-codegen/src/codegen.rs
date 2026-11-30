@@ -16050,6 +16050,12 @@ tr_done_{idx}:"#).unwrap();
         }
     }
 
+    /// Bare-name calls that can never raise a Tinox error (builtins and
+    /// compiler intrinsics); every other bare name may be a closure variable.
+    fn is_nonthrowing_intrinsic(name: &str) -> bool {
+        name.starts_with("__") || matches!(name, "println" | "print" | "eprintln" | "eprint" | "len" | "str" | "panic" | "exit" | "sleep" | "sleep_ms")
+    }
+
     /// Companion of `stmt_may_throw` for expressions. Call resolution:
     ///   - free call `name(...)`   → throws iff `name` ∈ tf OR `name` ∈ tm
     ///     (the latter covers issue #149 stage 2's same-class bare `fnc`
@@ -16060,12 +16066,6 @@ tr_done_{idx}:"#).unwrap();
     ///   - `obj.m(...)` / `Class::m(...)` / `super.m(...)` → throws iff `m` ∈ tm.
     ///   - dynamic call (callee not an Ident), `New`, `await`/`recv`/`spawn` → true
     ///     (conservative; cannot prove non-throwing).
-    /// Bare-name calls that can never raise a Tinox error (builtins and
-    /// compiler intrinsics); every other bare name may be a closure variable.
-    fn is_nonthrowing_intrinsic(name: &str) -> bool {
-        name.starts_with("__") || matches!(name, "println" | "print" | "eprintln" | "eprint" | "len" | "str" | "panic" | "exit" | "sleep" | "sleep_ms")
-    }
-
     fn expr_may_throw(expr: &Expr, tf: &HashSet<String>, tm: &HashSet<String>) -> bool {
         match &expr.node {
             ExprKind::Throw(_) => true,
