@@ -16022,6 +16022,12 @@ tr_done_{idx}:"#).unwrap();
     ///   - `obj.m(...)` / `Class::m(...)` / `super.m(...)` → throws iff `m` ∈ tm.
     ///   - dynamic call (callee not an Ident), `New`, `await`/`recv`/`spawn` → true
     ///     (conservative; cannot prove non-throwing).
+    /// Bare-name calls that can never raise a Tinox error (builtins and
+    /// compiler intrinsics); every other bare name may be a closure variable.
+    fn is_nonthrowing_intrinsic(name: &str) -> bool {
+        name.starts_with("__") || matches!(name, "println" | "print" | "eprintln" | "eprint" | "len" | "str" | "panic" | "exit" | "sleep" | "sleep_ms")
+    }
+
     fn expr_may_throw(expr: &Expr, tf: &HashSet<String>, tm: &HashSet<String>) -> bool {
         match &expr.node {
             ExprKind::Throw(_) => true,
@@ -16041,10 +16047,16 @@ tr_done_{idx}:"#).unwrap();
                     // `analyze_throw_effects`), so this is a safe
                     // over-approximation even for bare names that turn out
                     // to be something else entirely (lambda var, etc.).
+                    // An identifier that is neither a known throwing function
+                    // nor a method may be a function-typed variable (closure
+                    // parameter/local, #753): a closure body can `throw`, so
+                    // the call is treated as may-throw and gets the post-call
+                    // error check. Compiler intrinsics never throw.
                     tf.contains(name.as_str())
                         || tm.contains(name.as_str())
                         // Joining a task scope re-throws a child's failure.
                         || name == "__scope_join"
+                        || !Self::is_nonthrowing_intrinsic(name)
                         || args.iter().any(|a| Self::expr_may_throw(a, tf, tm))
                 } else {
                     true // dynamic/lambda call — cannot prove non-throwing

@@ -1,0 +1,24 @@
+// expect: invalid message
+// expect: x
+
+class Main
+{
+    fnc attempt(handler: fnc(String) -> Nothing) -> String
+    {
+        try
+        {
+            handler("x")
+            return ""
+        }
+        catch (e: String)
+        {
+            return e
+        }
+    }
+    fnc main() -> Int32
+    {
+        println(Main::attempt(fn(t: String) { throw "invalid message" }))
+        println(Main::attempt(fn(t: String) { println(t) }))
+        return 0
+    }
+}
