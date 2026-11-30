@@ -557,6 +557,7 @@ namespace tinox.core.yaml
                 else if (YamlParser::isExponentMarker(ch) && !sawExp && sawDigit)
                 {
                     sawExp = true
+                    sawDigit = false
                     i = i + 1
                     if (YamlParser::isSignAt(s, i))
                     {
