@@ -1023,7 +1023,7 @@ impl TypeChecker {
         symbols.functions.insert("taskWaitReadable".into(), FunctionSignature {
             params: vec![("fd".into(), ValueType::Int)], return_type: ValueType::Nothing,
         });
-        symbols.functions.insert("httpConnWaitReadable".into(), FunctionSignature {
+        symbols.functions.insert("httpConnAwaitReadable".into(), FunctionSignature {
             params: vec![("conn".into(), ValueType::Int)], return_type: ValueType::Nothing,
         });
         symbols.functions.insert("taskSetDeadline".into(), FunctionSignature {

@@ -1,0 +1,8 @@
+import tinox.core.json
+
+@JsonSerializable
+class Evt
+{
+    var id: String
+    var httpStatus: JsonValue
+}

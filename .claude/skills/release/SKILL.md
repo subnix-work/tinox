@@ -51,8 +51,9 @@ failing with HTTP 404.
 ## 4. GitHub release with Linux tarball
 Build locally with the release compiler: `tinox-X.Y.Z-linux-x86_64.tar.gz` containing
 `tinox`, `runtime.c`, `runtime.h`, `LICENSE-*`, `README.md`, `core/` (copy of
-`crates/tinox-core/tinox`). Sanity-test it with core modules only (extended modules
-need `tinox install`). `gh release create vX.Y.Z` with the tarball.
+`crates/tinox-core`, so `core/tinox/core/<module>/` exists; a copy of its `tinox/` subdirectory
+is NOT resolvable, #751). Use `scripts/package-release.sh X.Y.Z`, which builds the tarball and
+sanity-tests it with core modules only (extended modules need `tinox install`). `gh release create vX.Y.Z` with the tarball.
 
 ## 5. jgrep-tinox (~/git/jgrep-tinox)
 Bump `tinox.toml` compiler and version, version string in `src/Main.tnx`, run its tests,

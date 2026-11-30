@@ -2274,7 +2274,7 @@ impl CodeGen {
         }
         writeln!(&mut self.ir, "declare void @printStackTrace()").unwrap();
         writeln!(&mut self.ir, "declare i64 @now()").unwrap();
-        for name in ["taskCancel", "taskDetach", "taskSetDeadline", "taskWaitReadable", "httpConnWaitReadable"] {
+        for name in ["taskCancel", "taskDetach", "taskSetDeadline", "taskWaitReadable", "httpConnAwaitReadable"] {
             writeln!(&mut self.ir, "declare void @{name}(i64)").unwrap();
         }
         for name in ["taskCheckCancellation", "taskRequestShutdown"] {
@@ -8158,6 +8158,15 @@ tr_done_{idx}:"#).unwrap();
                         let as_i64 = self.temp();
                         writeln!(&mut self.ir, "  {b32}    = call i32 @jsonGetBoolField(i64* %json_val, i8* {key_ptr})").unwrap();
                         writeln!(&mut self.ir, "  {as_i64} = zext i32 {b32} to i64").unwrap();
+                        Some(as_i64)
+                    }
+                    // A JsonValue field keeps the parsed sub-tree as-is (#750); it used to be left null,
+                    // so numbers and nulls were indistinguishable after deserialization.
+                    "i64*" if marker.as_deref() == Some("JsonValue") => {
+                        let sub = self.temp();
+                        let as_i64 = self.temp();
+                        writeln!(&mut self.ir, "  {sub} = call i64* @jsonGetField(i64* %json_val, i8* {key_ptr})").unwrap();
+                        writeln!(&mut self.ir, "  {as_i64} = ptrtoint i64* {sub} to i64").unwrap();
                         Some(as_i64)
                     }
                     "i64*" if marker.as_deref() == Some("Array:String") => {
@@ -16172,7 +16181,7 @@ tr_done_{idx}:"#).unwrap();
         }
         collect(&source.decls, &mut fns);
 
-        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable", "httpConnWaitReadable"]
+        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable", "httpConnAwaitReadable"]
             .into_iter().map(String::from).collect();
         fn intrinsic_throwing_method_names(decls: &[tinox_parser::Decl], names: &mut HashSet<String>) {
             for decl in decls {

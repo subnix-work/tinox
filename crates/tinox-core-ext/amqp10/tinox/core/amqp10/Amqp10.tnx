@@ -76,7 +76,7 @@ namespace tinox.core.amqp10
          */
         fn checkProtocolHeaderEcho(conn: Int64, sent: List<Int64>) -> Bool
         {
-            httpConnWaitReadable(conn)
+            httpConnAwaitReadable(conn)
             const resp = httpConnReadN(conn, 8)
             if (resp.len() != 8) {
                 return false
@@ -104,7 +104,7 @@ namespace tinox.core.amqp10
         // deadline aborts a connect against a broker that never answers (#748).
         fn readHandshakeFrame(conn: Int64) -> Amqp10Frame
         {
-            httpConnWaitReadable(conn)
+            httpConnAwaitReadable(conn)
             return Amqp10::readFrame(conn)
         }
 
