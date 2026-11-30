@@ -2103,7 +2103,10 @@ static int telemetry_wait(int fd, short events, int64_t deadline) {
         return rc > 0 && (p.revents & events);
     }
 }
-static int telemetry_export(const TinoxTelemetryContext* c) {
+// Returns 1 on success, 0 when the failure happened after the request left (the collector may
+// already hold the span, so it must not be sent again) and -1 when the collector provably did
+// not receive the whole request (connect or send failed): only that case may be retried (#725).
+static int telemetry_export_once(const TinoxTelemetryContext* c) {
     char body[1536], req[2048];
     int64_t end = c->start + c->monotonic; // queued monotonic stores elapsed ns
     int n = snprintf(body, sizeof(body),
@@ -2120,7 +2123,7 @@ static int telemetry_export(const TinoxTelemetryContext* c) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (fd < 0) return 0;
     int64_t deadline = telemetry_clock(CLOCK_MONOTONIC) + 200000000;
-    int ok = 0;
+    int ok = -1;
     if (connect(fd, (struct sockaddr*)&telemetry_collector, sizeof(telemetry_collector)) < 0 && errno != EINPROGRESS) goto done;
     if (!telemetry_wait(fd, POLLOUT, deadline)) goto done;
     int error = 0; socklen_t error_len = sizeof(error);
@@ -2133,6 +2136,7 @@ static int telemetry_export(const TinoxTelemetryContext* c) {
         if (sent <= 0) goto done;
         off += (size_t)sent;
     }
+    ok = 0;
     char response[256]; off = 0;
     while (off < sizeof(response) - 1) {
         if (!telemetry_wait(fd, POLLIN, deadline)) goto done;
@@ -2149,6 +2153,11 @@ static int telemetry_export(const TinoxTelemetryContext* c) {
  done:
     close(fd);
     return ok;
+}
+static int telemetry_export(const TinoxTelemetryContext* c) {
+    int r = telemetry_export_once(c);
+    if (r < 0) r = telemetry_export_once(c); // one retry, only when nothing was delivered
+    return r > 0;
 }
 static void* telemetry_worker(void* unused) {
     (void)unused;
