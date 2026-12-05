@@ -34,6 +34,7 @@
 #include <sys/uio.h>
 #include <signal.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <spawn.h>
@@ -13795,14 +13796,57 @@ char* tinox_security_json(void) {
 
 // @Blocking routes (#552): the epoll worker that read the request hands the connection to the route's own bounded
 // pool and goes back to its other connections. The pool thread parses and answers the request exactly like an epoll
-// worker would (all per-request state is thread-local), then closes the connection: an offloaded response is always
-// `Connection: close`, so the epoll worker never has to take a connection back.
+// worker would (all per-request state is thread-local). When the client wants keep-alive (#756) the pool thread gives
+// the connection back to the epoll worker that owns it through that worker's return queue (see TinoxReturnQ), so a
+// client that reuses its connection does not pay a TCP connect + accept + hand-off per request. Otherwise (the client
+// sent `Connection: close`, the server is stopping, or the owner is gone) the pool thread closes the connection and
+// releases the connection budget, as before.
+typedef struct TinoxReturnQ {
+    pthread_mutex_t mu;
+    int* fds;
+    int n, cap;
+    int evfd;     // eventfd registered in the owner's epoll set; written once per push
+    int closed;   // owner left its loop: pushes are refused and the pusher closes the connection itself
+} TinoxReturnQ;
+
 typedef struct {
     TinoxHttpServer* srv;
+    TinoxReturnQ* ret;
     int fd;
     char* raw;
     size_t len;
 } TinoxOffloadJob;
+
+// Owner worker's queue; only read on the owner thread when it builds a job.
+static __thread TinoxReturnQ* g_ret_q = NULL;
+
+static TinoxReturnQ* tinox_retq_new(void) {
+    TinoxReturnQ* q = (TinoxReturnQ*)calloc(1, sizeof(*q));
+    if (!q) return NULL;
+    pthread_mutex_init(&q->mu, NULL);
+    q->evfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (q->evfd < 0) return NULL;
+    return q;
+}
+
+// Pool thread -> owner. Returns 1 when the owner took the connection (it owns the fd and the budget slot again).
+static int tinox_retq_push(TinoxReturnQ* q, int fd) {
+    if (!q) return 0;
+    int ok = 0;
+    pthread_mutex_lock(&q->mu);
+    if (!q->closed) {
+        if (q->n == q->cap) {
+            int cap = q->cap ? q->cap * 2 : 64;
+            int* grown = (int*)realloc(q->fds, (size_t)cap * sizeof(int));
+            if (grown) { q->fds = grown; q->cap = cap; }
+        }
+        if (q->n < q->cap) { q->fds[q->n++] = fd; ok = 1; }
+        // Written under the lock: the owner closes the eventfd under it too, so it can never be a recycled fd here.
+        if (ok) { uint64_t one = 1; (void)!write(q->evfd, &one, sizeof(one)); }
+    }
+    pthread_mutex_unlock(&q->mu);
+    return ok;
+}
 
 static void tinox_process_request(TinoxHttpServer* srv, int64_t client_fd, char* raw_req, int can_offload, int force_close,
                                   int* keep_alive_out, int* offloaded_out);
@@ -13818,9 +13862,11 @@ static void* tinox_offload_run(void* arg) {
     memcpy(g_recv_buf, job->raw, job->len + 1);
     g_recv_used = job->len;
     int keep_alive = 0, offloaded = 0;
-    tinox_process_request(job->srv, job->fd, g_recv_buf, 0, 1, &keep_alive, &offloaded);
-    close(job->fd);
-    atomic_fetch_sub(&g_open_conns, 1);
+    tinox_process_request(job->srv, job->fd, g_recv_buf, 0, 0, &keep_alive, &offloaded);
+    if (!(keep_alive && tinox_retq_push(job->ret, job->fd))) {
+        close(job->fd);
+        atomic_fetch_sub(&g_open_conns, 1);
+    }
     service_work_release_token();
     free(job->raw);
     free(job);
@@ -13877,6 +13923,7 @@ static void tinox_process_request(TinoxHttpServer* srv, int64_t client_fd, char*
         size_t raw_len = (raw_req == g_recv_buf) ? g_recv_used : strlen(raw_req);
         TinoxOffloadJob* job = (TinoxOffloadJob*)malloc(sizeof(*job));
         job->srv = srv;
+        job->ret = g_ret_q;
         job->fd = (int)client_fd;
         job->len = raw_len;
         job->raw = (char*)malloc(raw_len + 1);
@@ -13904,7 +13951,7 @@ static void tinox_process_request(TinoxHttpServer* srv, int64_t client_fd, char*
     // Parse HTTP headers — normalize keys to Title-Case, track Connection header
     tinox_map_reset(&g_req_headers_map);
     int trace_headers = 0, request_headers = 0;
-    int req_close = force_close; // HTTP/1.1 default: keep-alive; offloaded requests always close
+    int req_close = force_close; // HTTP/1.1 default: keep-alive; offloaded requests may keep-alive too (#756)
     char* hdr_line = strchr(raw_req, '\n');
     while (hdr_line) {
         hdr_line++;
@@ -14232,6 +14279,17 @@ static void tinox_handle_connections(TinoxHttpServer* srv, int64_t server_fd) {
     ev.data.fd = (int)server_fd;
     epoll_ctl(epfd, EPOLL_CTL_ADD, (int)server_fd, &ev);
 
+    // Return queue for connections handed to @Blocking pools (#756). Without one (eventfd failure) offloaded
+    // connections simply close after their response, the pre-#756 behaviour.
+    TinoxReturnQ* retq = tinox_retq_new();
+    g_ret_q = retq;
+    if (retq) {
+        struct epoll_event rev;
+        rev.events  = EPOLLIN;
+        rev.data.fd = retq->evfd;
+        epoll_ctl(epfd, EPOLL_CTL_ADD, retq->evfd, &rev);
+    }
+
     struct epoll_event events[64];
 
     while (!service_quiescing()) {
@@ -14248,6 +14306,31 @@ static void tinox_handle_connections(TinoxHttpServer* srv, int64_t server_fd) {
 
         for (int i = 0; i < n; i++) {
             int fd = events[i].data.fd;
+
+            if (retq && fd == retq->evfd) {
+                // Connections coming back from a @Blocking pool after a keep-alive response (#756).
+                uint64_t cnt;
+                (void)!read(retq->evfd, &cnt, sizeof(cnt));
+                pthread_mutex_lock(&retq->mu);
+                int back = retq->n;
+                retq->n = 0;
+                for (int k = 0; k < back; k++) {
+                    int rfd = retq->fds[k];
+                    // The connection is still counted in g_open_conns (the pool never released it): only the
+                    // per-worker slot and the epoll registration have to be re-created.
+                    epoll_slot_add(rfd, now_ms);
+                    g_epoll_slots[rfd].served = 1;
+                    struct epoll_event rcev;
+                    rcev.events  = EPOLLIN;
+                    rcev.data.fd = rfd;
+                    if (epoll_ctl(epfd, EPOLL_CTL_ADD, rfd, &rcev) != 0) {
+                        epoll_slot_remove(rfd);
+                        close(rfd);
+                    }
+                }
+                pthread_mutex_unlock(&retq->mu);
+                continue;
+            }
 
             if (fd == (int)server_fd) {
                 // Accept one connection per epoll event (level-triggered: fires again if more pending)
@@ -14372,6 +14455,20 @@ static void tinox_handle_connections(TinoxHttpServer* srv, int64_t server_fd) {
                 }
             }
         }
+    }
+    if (retq) {
+        // Refuse further returns; whatever is already queued is ours to close. A pool thread that is still
+        // running a request sees `closed` and closes its own connection.
+        pthread_mutex_lock(&retq->mu);
+        retq->closed = 1;
+        for (int k = 0; k < retq->n; k++) {
+            close(retq->fds[k]);
+            atomic_fetch_sub(&g_open_conns, 1);
+        }
+        retq->n = 0;
+        close(retq->evfd);
+        pthread_mutex_unlock(&retq->mu);
+        g_ret_q = NULL;
     }
     for (int i = 0; i < g_epoll_cap; i++) {
         if (g_epoll_slots[i].fd >= 0) {

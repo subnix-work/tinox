@@ -6,6 +6,7 @@ All notable changes to Tinox are documented in this file.
 
 ### Changed
 
+- `@Blocking` routes answer with `Connection: keep-alive` like any other route: after the response the pool thread hands the connection back to the epoll worker that owns it, so keep-alive clients no longer reconnect for every request. `Connection: close` from the client, a stopping server and a worker that already left its loop still close it. In the PostgreSQL CRUD benchmark the five-client steady p50 drops from 0.385 ms to 0.31 ms; p99 and saturation throughput are unchanged (#756). Measurements: `benchmarks/blocking_keepalive/`.
 - `@Auth("bearer"|"basic")` on a route requires an `AuthValidator` class in the program; without it compilation fails. Before, the program compiled and answered 401 to every request (#742).
 - PostgreSQL: table, column and index names in a changelog are folded to lower case, as unquoted names are. A mixed-case name such as `startPrice` used to be created case-sensitive and was then not found by ORM queries (#735). Changelogs that already created mixed-case names on PostgreSQL and refer to them again need to use the lower-case name.
 - `@Inject` on a field of a class without a component scope (`@ApplicationComponent`, `@Startup`, `@HttpRequestScoped`) is a compile error. It used to compile and leave the field `null` (#736). Add the scope annotation to the owning class.

@@ -24,6 +24,17 @@ class Api
         return ctx
     }
 
+    // Answers at once, on the pool: used to check that an offloaded connection is handed back for keep-alive (#756).
+    @GET
+    @Path("/quick")
+    @Produces("application/json")
+    @Blocking(2, 8)
+    fn quick(@HttpContext ctx: HttpContext) -> HttpContext
+    {
+        ctx.response.body = "{\"quick\":true}"
+        return ctx
+    }
+
     // The same handler without @Blocking: it occupies the HTTP worker for its whole duration.
     @GET
     @Path("/slow-inline")
