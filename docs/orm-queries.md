@@ -15,6 +15,16 @@
 - **Absence is explicit.** `count() > 0` tells "no row"; `first()` on no row returns the default entity
   (empty strings, zeros) -- check with `count()` when the difference matters. A database error is never an
   empty result: it aborts with the driver's message.
+- **`count()` is counted by the database** (#756): it issues `SELECT count(*) FROM ... WHERE ...`, so no row
+  crosses the wire. With `limit`/`offset` the page is counted in a subquery (`limit(n).count()` is the number of
+  rows in that page, as before).
+- **PostgreSQL prepared statements** (#756): a SQL text that a pooled connection runs a second time is prepared on
+  that connection (`tinox_s<N>`), so later runs skip the server's parse/plan step. A text seen once, and raw SQL beyond
+  128 distinct texts per connection, runs unprepared as before. If a schema change makes a prepared plan stale
+  (`cached plan must not change result type`), the statement is run unprepared once and prepared again (not inside a
+  transaction: there the error is reported as usual). A connection that is reset forgets its statements.
+  `TINOX_DB_PREPARE=0` turns the feature off; set it behind a transaction-pooling proxy such as pgbouncer, which cannot
+  keep prepared statements. SQLite and MySQL are unchanged.
 
 Verified with an independent `sqlite3` in `crates/tinox/tests/orm_query_contract.rs`.
 

@@ -1,0 +1,77 @@
+import tinox.core.db
+import Flag
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const none: List<String> = []
+
+        // 1. One ORM statement, run many times on the same pooled connection: prepared from its second use on.
+        var total: Int64 = 0
+        var i: Int64 = 0
+        while (i < 40) {
+            total = total + DB::of(Flag).count()
+            i = i + 1
+        }
+        println("repeat=" + total.toString())
+        const prepared: List<Map<String, String>> = DB::raw("SELECT count(*) AS n FROM pg_prepared_statements WHERE name LIKE 'tinox_s%'", none)
+        var preparedCount: Int64 = 0
+        for row in prepared
+        {
+            preparedCount = row.get("n").toInt()
+        }
+        println("prepared>0=" + (preparedCount > 0).toString())
+
+        // 2. Far more distinct raw statements than the per-connection table holds, with one hot statement in between:
+        //    nothing may fail, and the hot statement stays correct.
+        var distinct: Int64 = 0
+        var hot: String = ""
+        var k: Int64 = 0
+        while (k < 300) {
+            const rows: List<Map<String, String>> = DB::raw("SELECT " + k.toString() + " AS v", none)
+            distinct = distinct + rows.len()
+            const h: List<Map<String, String>> = DB::raw("SELECT $1::text AS v", ["hot"])
+            for row in h
+            {
+                hot = row.get("v")
+            }
+            k = k + 1
+        }
+        println("distinct=" + distinct.toString())
+        println("hot=" + hot)
+
+        // 3. A statement the server rejects reports its own error, first and second time (the second goes through PREPARE).
+        var syntax: Int64 = 0
+        var s: Int64 = 0
+        while (s < 3) {
+            try {
+                DB::raw("SELEC 1", none)
+            } catch (e: String) {
+                if (e.contains("syntax error")) {
+                    syntax = syntax + 1
+                }
+            }
+            s = s + 1
+        }
+        println("syntax=" + syntax.toString())
+
+        // 4. A column type change under a running program: statements prepared before it must keep working.
+        var warm: Int64 = 0
+        var w: Int64 = 0
+        while (w < 4) {
+            warm = warm + DB::of(Flag).list().len()
+            w = w + 1
+        }
+        println("warm=" + warm.toString())
+        DB::raw("ALTER TABLE flags ALTER COLUMN level TYPE integer", none)
+        var after: Int64 = 0
+        var a: Int64 = 0
+        while (a < 6) {
+            after = after + DB::of(Flag).list().len()
+            a = a + 1
+        }
+        println("after_alter=" + after.toString())
+        return 0
+    }
+}

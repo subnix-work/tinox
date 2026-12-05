@@ -1,0 +1,5 @@
+20 x DB::of(Item).filter(x => x.stock < 50).count() over 200,000 matching rows (PostgreSQL 17, docker bridge),
+one process; wall time and max RSS of the process, 3 runs each; same program and compiler build except the codegen of count():
+
+new (SELECT count(*))                 0.16 s   10 MiB   (3/3 runs)
+old (SELECT <all columns>, nrows)     0.67 s   41 MiB   (0.67, 0.67, 0.68 s)

@@ -29,6 +29,12 @@ class Main
         println("first: " + DB::of(Item).orderByDesc(i => i.name).first().name)
         println("missing: [" + DB::of(Item).filter(i => i.name == "zzz").first().name + "]")
         println("none: " + DB::of(Item).filter(i => i.name == "zzz").count().toString())
+        // count() is answered by the database (SELECT count(*)); limit/offset keep meaning "rows in that page".
+        println("count all: " + DB::of(Item).count().toString())
+        println("count filtered: " + DB::of(Item).filter(i => i.name == "a" || i.name == "b").count().toString())
+        println("count page: " + DB::of(Item).orderBy(i => i.grp).limit(2).count().toString())
+        println("count last page: " + DB::of(Item).orderBy(i => i.grp).limit(2).offset(4).count().toString())
+        println("count past end: " + DB::of(Item).orderBy(i => i.grp).limit(2).offset(6).count().toString())
         return 0
     }
 }

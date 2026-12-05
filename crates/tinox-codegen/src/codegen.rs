@@ -8545,7 +8545,18 @@ tr_done_{idx}:"#).unwrap();
         } else {
             format!(" WHERE {}", where_parts.join(" AND "))
         };
-        let full_sql = format!("{}{}{}{}{}", base_sql, where_sql, order_sql, limit_sql, offset_sql);
+        // count() asks the database for the number (#756): a SELECT of every column of every matching row, counted in the
+        // program, moved the whole result set over the wire. With limit/offset the page is counted in a subquery so
+        // `limit(n).count()` keeps meaning "rows in that page".
+        let full_sql = if chain.terminal == "count" {
+            if limit_sql.is_empty() && offset_sql.is_empty() {
+                format!("SELECT count(*) FROM {}{}", entity.table_name, where_sql)
+            } else {
+                format!("SELECT count(*) FROM (SELECT 1 FROM {}{}{}{}) AS tinox_page", entity.table_name, where_sql, limit_sql, offset_sql)
+            }
+        } else {
+            format!("{}{}{}{}{}", base_sql, where_sql, order_sql, limit_sql, offset_sql)
+        };
 
         // Emit SQL string constant
         let sql_label = format!("__orm_query_{}", self.strings.len());
@@ -8593,7 +8604,7 @@ tr_done_{idx}:"#).unwrap();
         match chain.terminal.as_str() {
             "count" => {
                 let n = self.temp();
-                writeln!(&mut self.ir, "  {n} = call i64 @tinox_db_nrows(i8* {result_reg})").unwrap();
+                writeln!(&mut self.ir, "  {n} = call i64 @tinox_db_getval_int(i8* {result_reg}, i64 0, i64 0)").unwrap();
                 writeln!(&mut self.ir, "  call void @tinox_db_free(i8* {result_reg})").unwrap();
                 Ok((n, "i64".to_string()))
             }

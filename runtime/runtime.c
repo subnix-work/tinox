@@ -16641,6 +16641,20 @@ bool tinox_db_tx_active(void) {
 static PGconn* _tinox_pg_pool[TINOX_DB_POOL_MAX];
 static int64_t _tinox_pg_pool_size = 0;
 static int     _tinox_pg_pool_free[TINOX_DB_POOL_MAX];
+
+// Named prepared statements (#756). The ORM issues a small, fixed set of SQL texts, so a text that is seen a second
+// time is prepared on its pooled connection and later executions skip the server's parse/analyze/plan work. A text
+// seen once runs as before (one round trip), so one-off raw SQL pays nothing extra. The table lives next to the
+// connection (a connection belongs to one thread at a time: no lock), is bounded (prepared entries are never evicted,
+// unprepared singletons are recycled round-robin; when no slot is free a statement just runs unprepared) and is
+// dropped when the connection is reset. TINOX_DB_PREPARE=0 switches the feature off, e.g. behind a transaction-pooling
+// proxy such as pgbouncer, which cannot keep prepared statements.
+#define TINOX_PG_PREP_MAX 128
+typedef struct { char* sql; int uses; int prepared; } TinoxPgStmt;
+typedef struct { PGconn* conn; int n; int next_evict; TinoxPgStmt st[TINOX_PG_PREP_MAX]; } TinoxPgPrep;
+static TinoxPgPrep _tinox_pg_prep[TINOX_DB_POOL_MAX];
+static int _tinox_pg_prepare_on = -1;
+static void _tinox_pg_prep_drop(PGconn* c);
 static int     _tinox_pg_pool_free_count = 0;
 static pthread_mutex_t _tinox_pg_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  _tinox_pg_pool_cond = PTHREAD_COND_INITIALIZER;
@@ -16679,6 +16693,7 @@ void tinox_db_pool_init(const char* url, int64_t pool_size) {
             exit(1);
         }
         _tinox_pg_pool[i] = c;
+        _tinox_pg_prep[i].conn = c;
         _tinox_pg_pool_free[i] = (int)i;
     }
     _tinox_pg_pool_size = pool_size;
@@ -16695,7 +16710,7 @@ static PGconn* _tinox_pg_pool_acquire(void) {
     // A server restart or network cut leaves the pooled connection dead. The failing statement already reported the
     // error to its caller; reconnect here (the connection is exclusively ours until released) so the pool recovers
     // instead of failing every later statement forever. If the server is still down the statement fails visibly again.
-    if (PQstatus(c) != CONNECTION_OK) PQreset(c);
+    if (PQstatus(c) != CONNECTION_OK) { PQreset(c); _tinox_pg_prep_drop(c); }
     return c;
 }
 
@@ -16749,6 +16764,46 @@ static const char* _tinox_drv_requires_new_problem(void) {
     return _tinox_pg_pool_size < 2 ? "REQUIRES_NEW needs [database] pool >= 2 (the outer transaction keeps its connection)" : NULL;
 }
 
+static TinoxPgPrep* _tinox_pg_prep_for(PGconn* c) {
+    for (int i = 0; i < TINOX_DB_POOL_MAX; i++) {
+        if (_tinox_pg_prep[i].conn == c) return &_tinox_pg_prep[i];
+    }
+    return NULL;
+}
+
+static void _tinox_pg_prep_drop(PGconn* c) {
+    TinoxPgPrep* pp = _tinox_pg_prep_for(c);
+    if (!pp) return;
+    memset(pp->st, 0, sizeof pp->st);
+    pp->n = 0;
+    pp->next_evict = 0;
+}
+
+// Slot of `sql` in the connection's table (counting this use), or -1 when it cannot be tracked.
+static int _tinox_pg_prep_lookup(TinoxPgPrep* pp, const char* sql) {
+    for (int i = 0; i < pp->n; i++) {
+        if (strcmp(pp->st[i].sql, sql) == 0) { pp->st[i].uses++; return i; }
+    }
+    int slot = -1;
+    if (pp->n < TINOX_PG_PREP_MAX) slot = pp->n++;
+    else {
+        for (int k = 0; k < TINOX_PG_PREP_MAX && slot < 0; k++) {
+            int i = (pp->next_evict + k) % TINOX_PG_PREP_MAX;
+            if (!pp->st[i].prepared) { slot = i; pp->next_evict = (i + 1) % TINOX_PG_PREP_MAX; }
+        }
+    }
+    if (slot < 0) return -1;
+    pp->st[slot].sql = GC_strdup(sql);
+    pp->st[slot].uses = 1;
+    pp->st[slot].prepared = 0;
+    return slot;
+}
+
+static int _tinox_pg_failed(PGresult* r) {
+    ExecStatusType st = PQresultStatus(r);
+    return st != PGRES_TUPLES_OK && st != PGRES_COMMAND_OK;
+}
+
 void* tinox_db_exec(void* conn, const char* sql, const char** params, int64_t n_params) {
     // Bug 103 (fixed by locking a mutex around this call) no longer
     // applies: that bug existed because every thread shared the SAME
@@ -16758,11 +16813,46 @@ void* tinox_db_exec(void* conn, const char* sql, const char** params, int64_t n_
     // back -- no mutex is needed here anymore, and keeping one would have
     // served no purpose beyond re-serializing the pool it was meant to
     // parallelize.
-    PGresult* res = PQexecParams(
-        (PGconn*)conn, sql,
-        (int)n_params, NULL,
-        params, NULL, NULL, 0
-    );
+    if (_tinox_pg_prepare_on < 0) {
+        const char* e = getenv("TINOX_DB_PREPARE");
+        _tinox_pg_prepare_on = !(e && e[0] == '0');
+    }
+    PGresult* res = NULL;
+    TinoxPgPrep* pp = _tinox_pg_prepare_on ? _tinox_pg_prep_for((PGconn*)conn) : NULL;
+    int slot = pp ? _tinox_pg_prep_lookup(pp, sql) : -1;
+    if (slot >= 0 && pp->st[slot].uses >= 2) {
+        char name[24];
+        snprintf(name, sizeof name, "tinox_s%d", slot);
+        if (!pp->st[slot].prepared) {
+            PGresult* pr = PQprepare((PGconn*)conn, name, sql, (int)n_params, NULL);
+            if (PQresultStatus(pr) == PGRES_COMMAND_OK) { pp->st[slot].prepared = 1; PQclear(pr); }
+            else res = pr; // the statement itself is rejected: report exactly that error (also inside a transaction)
+        }
+        if (!res) {
+            res = PQexecPrepared((PGconn*)conn, name, (int)n_params, params, NULL, NULL, 0);
+            if (_tinox_pg_failed(res) && _tinox_db_tx_conn == NULL) {
+                // A schema change under a running service ("cached plan must not change result type") or a statement
+                // the server no longer knows: forget the prepared copy and run the text unprepared, once.
+                const char* state = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+                if (state && (!strcmp(state, "0A000") || !strcmp(state, "26000"))) {
+                    PQclear(res);
+                    char dealloc[48];
+                    snprintf(dealloc, sizeof dealloc, "DEALLOCATE %s", name);
+                    PQclear(PQexec((PGconn*)conn, dealloc));
+                    pp->st[slot].prepared = 0;
+                    pp->st[slot].uses = 1;
+                    res = NULL;
+                }
+            }
+        }
+    }
+    if (!res) {
+        res = PQexecParams(
+            (PGconn*)conn, sql,
+            (int)n_params, NULL,
+            params, NULL, NULL, 0
+        );
+    }
     ExecStatusType status = PQresultStatus(res);
     if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
         tinox_db_statement_error(res ? PQresultErrorMessage(res) : PQerrorMessage((PGconn*)conn));
