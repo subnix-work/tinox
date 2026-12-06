@@ -22,10 +22,13 @@ class Reports {
 * **What happens:** the epoll worker reads the request, finds the route, copies the request and hands the connection to
   the pool, then returns to its other connections. A pool thread parses the request, runs the handler (request-scoped
   injection, `@Auth`, DTO validation, telemetry and `X-Request-Id` all happen there, as they would inline), writes the
-  response and closes the connection.
-* **Always `Connection: close`.** An offloaded response closes the connection; the epoll worker never takes a
-  connection back. Clients that reuse connections reconnect on their next request to such a route; other routes on the
-  same server keep their keep-alive connections.
+  response (see "Keep-alive" below for what happens to the connection).
+* **Keep-alive.** An offloaded response keeps the connection alive like any other route's (#756): after answering,
+  the pool thread hands the connection back to the epoll worker that owns it (through that worker's return queue),
+  which re-registers it for the next request. A client that reuses its connection therefore pays no TCP connect,
+  accept and hand-off per request. The connection still counts against `TINOX_MAX_CONNECTIONS` while the pool has it,
+  and the usual idle keep-alive timeout applies once it is back. It is closed instead when the client sent
+  `Connection: close`, when the server is stopping, or when the owning worker has already left its loop.
 * **Overload is visible and bounded.** When all workers are busy and the queue is full, the client gets `503 Service
   Unavailable` with `Retry-After: 1` and `{"error":"overloaded: the blocking route's queue is full"}` at once. There is
   no unbounded queue and no caller-runs fallback. `tinox_blocking_route_jobs_total` and

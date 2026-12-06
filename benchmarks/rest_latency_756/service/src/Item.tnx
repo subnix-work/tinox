@@ -1,0 +1,27 @@
+import tinox.core.json
+
+@Entity
+@Table("items")
+@JsonSerializable
+class Item
+{
+    @Id
+    @GeneratedValue
+    var id: Int64
+
+    @Column("name")
+    @NotNull
+    var name: String
+
+    @Column("description")
+    @NotNull
+    var description: String
+
+    @Column("price_cents")
+    @NotNull
+    var priceCents: Int64
+
+    @Column("stock")
+    @NotNull
+    var stock: Int64
+}

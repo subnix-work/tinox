@@ -77,6 +77,11 @@ fn pages_are_deterministic_and_absence_is_explicit() {
         "first: e",
         "missing: []",
         "none: 0",
+        "count all: 5",
+        "count filtered: 2",
+        "count page: 2",
+        "count last page: 1",
+        "count past end: 0",
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }

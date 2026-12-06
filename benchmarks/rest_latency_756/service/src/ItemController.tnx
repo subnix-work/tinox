@@ -1,0 +1,81 @@
+import tinox.core.http_server
+import tinox.core.json
+import tinox.core.db
+import Item
+
+// Every route talks to Postgres synchronously, so each one runs on a bounded
+// worker pool (@Blocking) sized like the other frameworks' connection pool (10).
+@ApplicationComponent
+class ItemController
+{
+    @GET
+    @Path("/api/items")
+    @Blocking(10, 1000)
+    @Produces("application/json")
+    fn list(@HttpContext ctx: HttpContext) -> HttpContext
+    {
+        const items: List<Item> = DB::of(Item).orderBy(i => i.id).list()
+        ctx.response.json(Json::serialize(items))
+        return ctx
+    }
+
+    @GET
+    @Path("/api/items/:id")
+    @Blocking(10, 1000)
+    @Produces("application/json")
+    fn get(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        if (DB::of(Item).filter(i => i.id == id).count() == 0) {
+            ctx.response.status(404).text("")
+            return ctx
+        }
+        const item: Item = DB::of(Item).filter(i => i.id == id).first()
+        ctx.response.json(Json::serialize(item))
+        return ctx
+    }
+
+    @POST
+    @Path("/api/items")
+    @Blocking(10, 1000)
+    @Consumes("application/json")
+    @Produces("application/json")
+    fn create(@PostParam input: Item, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        input.id = 0
+        const saved: Item = DB::of(Item).save(input)
+        ctx.response.status(201).json(Json::serialize(saved))
+        return ctx
+    }
+
+    @PUT
+    @Path("/api/items/:id")
+    @Blocking(10, 1000)
+    @Consumes("application/json")
+    @Produces("application/json")
+    fn update(@PathParam id: Int64, @PostParam input: Item, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        if (DB::of(Item).filter(i => i.id == id).count() == 0) {
+            ctx.response.status(404).text("")
+            return ctx
+        }
+        input.id = id
+        const saved: Item = DB::of(Item).save(input)
+        ctx.response.json(Json::serialize(saved))
+        return ctx
+    }
+
+    @DELETE
+    @Path("/api/items/:id")
+    @Blocking(10, 1000)
+    fn remove(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        if (DB::of(Item).filter(i => i.id == id).count() == 0) {
+            ctx.response.status(404).text("")
+            return ctx
+        }
+        const item: Item = DB::of(Item).filter(i => i.id == id).first()
+        DB::of(Item).delete(item)
+        ctx.response.status(204).text("")
+        return ctx
+    }
+}

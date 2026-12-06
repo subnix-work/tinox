@@ -1,6 +1,7 @@
 //! `@Blocking(workers, queue)` routes (issue #552): a slow handler runs on its own bounded pool, so it cannot
 //! occupy the HTTP epoll worker that serves other routes; a full queue is a visible 503; the offloaded
-//! response closes the connection. Checked from outside with `curl`.
+//! response keeps the connection alive like any other route (#756) unless the client asks to close it. Checked from
+//! outside with `curl`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -171,7 +172,7 @@ fn a_full_queue_is_a_visible_503_and_the_pool_stays_bounded() {
 }
 
 #[test]
-fn offloaded_requests_keep_their_body_and_close_the_connection() {
+fn offloaded_requests_keep_their_body_and_keep_the_connection_alive() {
     if !curl_available() {
         return;
     }
@@ -181,10 +182,46 @@ fn offloaded_requests_keep_their_body_and_close_the_connection() {
     let reply = curl(&app, &["-s", "-i", "-X", "POST", "-H", "Content-Type: application/json", "-d", body, &path(&app, "/echo")]).unwrap();
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     assert!(reply.ends_with(body), "{reply}");
-    assert!(reply.to_lowercase().contains("connection: close"), "an offloaded response closes the connection:\n{reply}");
-    // An ordinary route on the same server still keeps the connection alive.
+    assert!(reply.to_lowercase().contains("connection: keep-alive"), "an offloaded response keeps the connection alive (#756):\n{reply}");
+    // An ordinary route on the same server keeps the connection alive too.
     let fast = curl(&app, &["-s", "-i", &path(&app, "/fast")]).unwrap();
     assert!(fast.to_lowercase().contains("connection: keep-alive"), "{fast}");
+}
+
+/// `num_connects` of every transfer when curl fetches `urls` in one invocation (curl reuses a connection that the
+/// server kept open, so every transfer after the first reports 0 new connects).
+fn num_connects(app: &App, urls: &[String], extra: &[&str]) -> Vec<String> {
+    let mut args: Vec<&str> = vec!["-s", "-w", "%{http_code}/%{num_connects}\n"];
+    args.extend_from_slice(extra);
+    for u in urls {
+        // curl takes one `-o` per URL.
+        args.extend_from_slice(&["-o", "/dev/null", u]);
+    }
+    curl(app, &args).expect("curl").lines().map(str::to_string).collect()
+}
+
+#[test]
+fn offloaded_requests_reuse_the_connection_until_the_client_closes_it() {
+    if !curl_available() {
+        return;
+    }
+    let (dir, _) = project("reuse", None);
+    let app = start(&dir);
+    // 40 requests on one connection, every one answered by the pool and handed back to the epoll worker.
+    let urls: Vec<String> = (0..40).map(|_| path(&app, "/quick")).collect();
+    let seen = num_connects(&app, &urls, &[]);
+    assert_eq!(seen.len(), 40, "{seen:?}");
+    assert!(seen.iter().all(|l| l.starts_with("200/")), "{seen:?}");
+    assert_eq!(seen[0], "200/1", "{seen:?}");
+    assert!(seen[1..].iter().all(|l| l == "200/0"), "the connection was not reused: {seen:?}");
+    // A client that asks for `Connection: close` gets it, and the next request needs a new connection.
+    let closed = curl(&app, &["-s", "-i", "-H", "Connection: close", &path(&app, "/quick")]).unwrap();
+    assert!(closed.to_lowercase().contains("connection: close"), "{closed}");
+    let again = num_connects(&app, &urls[..3], &["-H", "Connection: close"]);
+    assert!(again.iter().all(|l| l == "200/1"), "close was not honoured: {again:?}");
+    // Mixed: an offloaded route and an inline route share one connection.
+    let mixed = num_connects(&app, &[path(&app, "/fast"), path(&app, "/quick"), path(&app, "/fast"), path(&app, "/quick")], &[]);
+    assert_eq!(mixed, vec!["200/1", "200/0", "200/0", "200/0"], "{mixed:?}");
 }
 
 #[test]
