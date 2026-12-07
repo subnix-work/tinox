@@ -349,7 +349,7 @@ impl Inner {
             let Ok(path) = uri.to_file_path() else { continue };
             let Ok(ast) = tinox_parser::parse_source_cached(&text) else { continue };
             let imports_changed = import_paths(&ast).iter().any(|ip| {
-                resolve_project_local_import(ip, &path).and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == changed_canon)
+                resolve_project_local_imports(ip, &path).into_iter().filter_map(|p| p.canonicalize().ok()).any(|p| p == changed_canon)
             });
             if imports_changed {
                 let generation = self.bump(&uri);
@@ -554,14 +554,27 @@ fn find_project_root(start: &Path) -> Option<PathBuf> {
 /// aren't resolved here; this LSP only ever needs ONE type's own
 /// declaration to typecheck against, and the common project-local case
 /// (one class per file, issue #185) is a single file anyway.
-fn try_resolve_tnx_file(base: &Path, path: &[String]) -> Option<PathBuf> {
+fn try_resolve_tnx_file(base: &Path, path: &[String]) -> Vec<PathBuf> {
     let mut rel = PathBuf::new();
     for seg in path {
         rel.push(seg);
     }
+    let dir = base.join(&rel);
     rel.set_extension("tnx");
     let candidate = base.join(rel);
-    candidate.is_file().then_some(candidate)
+    if candidate.is_file() {
+        return vec![candidate];
+    }
+    // Directory module (`import persistence.entities` naming a directory of
+    // one-type-per-file sources): every `.tnx` directly inside it, like the
+    // compiler's `<name>/*.tnx` resolution.
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "tnx"))
+        .collect();
+    files.sort();
+    files
 }
 
 /// Resolves a project-local import to a real file on disk — a smaller
@@ -572,24 +585,31 @@ fn try_resolve_tnx_file(base: &Path, path: &[String]) -> Option<PathBuf> {
 /// no valid relative-to-self resolution once it names a DIFFERENT
 /// namespace-mirrored directory. Never touches `tinox.core.*` (stdlib) —
 /// that's `self.stdlib_asts`' job, kept entirely separate as before.
-fn resolve_project_local_import(path: &[String], file_path: &Path) -> Option<PathBuf> {
+fn resolve_project_local_imports(path: &[String], file_path: &Path) -> Vec<PathBuf> {
     if path.first().map(|s| s == "tinox").unwrap_or(false) {
-        return None;
+        return Vec::new();
     }
-    let base_dir = file_path.parent()?;
-    if let Some(p) = try_resolve_tnx_file(base_dir, path) {
-        return Some(p);
+    let Some(base_dir) = file_path.parent() else { return Vec::new() };
+    let found = try_resolve_tnx_file(base_dir, path);
+    if !found.is_empty() {
+        return found;
     }
-    let root = find_project_root(base_dir)?;
+    let Some(root) = find_project_root(base_dir) else { return Vec::new() };
     for candidate_root in [root.join("src"), root.join("tests"), root.clone()] {
         if candidate_root == base_dir {
             continue;
         }
-        if let Some(p) = try_resolve_tnx_file(&candidate_root, path) {
-            return Some(p);
+        let found = try_resolve_tnx_file(&candidate_root, path);
+        if !found.is_empty() {
+            return found;
         }
     }
-    None
+    Vec::new()
+}
+
+/// Single-file view of [`resolve_project_local_imports`] (first match).
+fn resolve_project_local_import(path: &[String], file_path: &Path) -> Option<PathBuf> {
+    resolve_project_local_imports(path, file_path).into_iter().next()
 }
 
 /// Unsaved editor buffers: returns the open document's text for a path, if any,
@@ -614,18 +634,29 @@ fn load_project_local_preludes(source: &tinox_parser::ast::SourceFile, file_path
         .into_iter()
         .map(|p| (p, file_path.to_path_buf()))
         .collect();
+    // Same-namespace siblings are visible without an import (compiler behaviour).
+    let own_namespaces = |ast: &tinox_parser::ast::SourceFile, from: &Path, queue: &mut Vec<(Vec<String>, PathBuf)>| {
+        for d in &ast.decls {
+            if let tinox_parser::ast::DeclKind::Namespace(ns) = &d.node {
+                queue.push((ns.name.clone(), from.to_path_buf()));
+            }
+        }
+    };
+    own_namespaces(source, file_path, &mut queue);
     while let Some((path, importing_from)) = queue.pop() {
-        let Some(target) = resolve_project_local_import(&path, &importing_from) else { continue };
-        let Ok(canon) = target.canonicalize() else { continue };
-        if !visited.insert(canon) {
-            continue;
+        for target in resolve_project_local_imports(&path, &importing_from) {
+            let Ok(canon) = target.canonicalize() else { continue };
+            if !visited.insert(canon) {
+                continue;
+            }
+            let Some(src) = overlay(&target).or_else(|| std::fs::read_to_string(&target).ok()) else { continue };
+            let Ok(ast) = tinox_parser::parse_source_cached(&src) else { continue };
+            for p in import_paths(&ast) {
+                queue.push((p, target.clone()));
+            }
+            own_namespaces(&ast, &target, &mut queue);
+            out.push(ast);
         }
-        let Some(src) = overlay(&target).or_else(|| std::fs::read_to_string(&target).ok()) else { continue };
-        let Ok(ast) = tinox_parser::parse_source_cached(&src) else { continue };
-        for p in import_paths(&ast) {
-            queue.push((p, target.clone()));
-        }
-        out.push(ast);
     }
     out
 }
@@ -1428,6 +1459,22 @@ mod tests {
         let resolved = resolve_project_local_import(&path, &importing_from);
         assert_eq!(resolved, Some(root.join("demo/model/Person.tnx")));
 
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn directory_module_import_resolves_every_file_and_namespace_siblings() {
+        let root = std::env::temp_dir().join(format!("tinox-lsp-test-dirmod-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write_demo_fixture(&root);
+        let importing_from = root.join("demo/dao/PersonDaoImpl.tnx");
+        let found = resolve_project_local_imports(&["demo".into(), "dao".into()], &importing_from);
+        assert_eq!(found.len(), 2);
+        let src = std::fs::read_to_string(&importing_from).unwrap();
+        let ast = tinox_parser::parse_source_cached(&src).unwrap();
+        // sibling PersonDao is loaded via the file's own namespace, no import needed
+        let loaded = load_project_local_preludes(&ast, &importing_from, &|_| None);
+        assert!(loaded.len() >= 2);
         std::fs::remove_dir_all(&root).ok();
     }
 
