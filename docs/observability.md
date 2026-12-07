@@ -83,9 +83,9 @@ a child of whatever the reused connection/consumer thread was last doing, so
 no context bleeds from one message to the next. Spawned work and outbound
 HTTP calls made by the handler are children of that span. The span covers the
 handler call itself (per attempt, when a failure policy retries), not the
-acknowledgement. Remote context is NOT extracted from the message: neither
-WebSocket frames nor the AMQP message API expose headers/application
-properties to the adapter yet, so the explicit API below remains the way to
+acknowledgement. Remote context is NOT extracted from the message: WebSocket
+frames carry no headers, and the adapter does not read the AMQP 1.0 application
+properties yet (`Amqp10Message.appProps` exposes them since #745), so the explicit API below remains the way to
 continue an upstream trace. Manual Tinox server loops, HTTP/2 and HTTP/3
 still use the explicit API; automatic adapters for them are a future
 increment. Log output to stdout retains the operating system's normal
