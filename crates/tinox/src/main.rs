@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -624,7 +624,7 @@ fn parse_analysis_config(content: &str) -> Result<(tinox_typecheck::complexity::
 }
 
 /// Enforces the `[analysis]` complexity limits on the project's own sources.
-fn check_complexity(ast: &tinox_parser::SourceFile) -> Result<(), Failure> {
+fn check_complexity(ast: &tinox_parser::SourceFile, reported: &mut HashSet<String>) -> Result<(), Failure> {
     let Some((root, limits, level)) = read_analysis_config()? else { return Ok(()) };
     if level == AnalysisLevel::Off { return Ok(()); }
     let root = root.canonicalize().unwrap_or(root);
@@ -635,7 +635,10 @@ fn check_complexity(ast: &tinox_parser::SourceFile) -> Result<(), Failure> {
     if findings.is_empty() { return Ok(()); }
     if level == AnalysisLevel::Warn {
         for f in &findings {
-            eprintln!("warning: {}:{}:{}: {}", f.file, f.span.start.line, f.span.start.column, f.message);
+            let warning = format!("{}:{}:{}: {}", f.file, f.span.start.line, f.span.start.column, f.message);
+            if reported.insert(warning.clone()) {
+                eprintln!("warning: {warning}");
+            }
         }
         return Ok(());
     }
@@ -2172,13 +2175,13 @@ fn check(args: &[String]) {
         diagnostics::finish(args, Err(Failure::new("driver", None, None, "No entry file found")));
         std::process::exit(1);
     });
-    let covered: std::cell::RefCell<HashSet<PathBuf>> = std::cell::RefCell::new(HashSet::new());
-    let check_one = |input: &str| -> Result<(), Failure> {
-        prepare_program_covering(input, &mut covered.borrow_mut()).and_then(|(ast, _)| {
+    let mut project = ProjectCheck::default();
+    let check_one = |input: &str, project: &mut ProjectCheck| -> Result<(), Failure> {
+        prepare_program_covering(input, project).and_then(|(ast, _)| {
             let ann = tinox_typecheck::annotations::process_annotations(&ast);
             validate_program_annotations(&ast, &ann, input)?;
             check_declared_exceptions(&ast)?;
-            check_complexity(&ast)?;
+            check_complexity(&ast, &mut project.complexity_warnings)?;
             for warning in ann.deprecated_warnings.iter().chain(&ann.shared_state_warnings) { eprintln!("warning: {warning}"); }
             Ok(())
         })
@@ -2198,10 +2201,10 @@ fn check(args: &[String]) {
             // quadratic cost that made `tinox check` take half an hour on a large
             // project. Only files no earlier entry reaches get their own run.
             let canonical = fs::canonicalize(file).unwrap_or_else(|_| PathBuf::from(file));
-            if covered.borrow().contains(&canonical) {
+            if project.covered.contains(&canonical) {
                 continue;
             }
-            if let Err(failure) = check_one(file) {
+            if let Err(failure) = check_one(file, &mut project) {
                 for d in failure.0 {
                     if seen_diagnostics.insert(serde_json::to_string(&d).unwrap_or_default()) {
                         diagnostics_all.push(d);
@@ -2213,7 +2216,7 @@ fn check(args: &[String]) {
         diagnostics::finish_with_message(args, result, &format!("checked {} source files: no errors", files.len()));
         return;
     }
-    diagnostics::finish_with_message(args, check_one(&input), &format!("{input}: no errors"));
+    diagnostics::finish_with_message(args, check_one(&input, &mut project), &format!("{input}: no errors"));
 }
 
 /// The entry file plus every `.tnx` under the project's `src/` and `tests/`
@@ -4827,6 +4830,32 @@ fn file_direct_imports(
     Ok(out)
 }
 
+/// Shared only within one invocation and one manifest's dependency resolution.
+/// Only visibility is a function of the file and its own imports. Merged programs,
+/// type tables and annotation wiring must remain separate for each entry.
+#[derive(Default)]
+struct VisibilityChecks {
+    files: HashMap<PathBuf, tinox_parser::SourceFile>,
+    edges: HashMap<PathBuf, Vec<(PathBuf, ImportOrigin)>>,
+    digests: HashMap<PathBuf, [u8; 32]>,
+    checked: HashMap<PathBuf, Vec<tinox_common::diagnostic::Diagnostic>>,
+}
+
+impl VisibilityChecks {
+    fn direct_imports(
+        &mut self,
+        path: &Path,
+        dep_dirs: &[PathBuf],
+        missing_deps: &[pm::MissingDep],
+    ) -> Result<&[(PathBuf, ImportOrigin)], Failure> {
+        if !self.edges.contains_key(path) {
+            let imports = file_direct_imports(path, &mut self.files, dep_dirs, missing_deps)?;
+            self.edges.insert(path.to_owned(), imports);
+        }
+        Ok(&self.edges[path])
+    }
+}
+
 /// Expands `seeds` (a file's own direct imports) into the full transitive
 /// closure of everything THOSE files import, recursively -- both
 /// `ImportOrigin::Local` and `External` (unlike `check_explicit_imports`'s
@@ -4848,7 +4877,7 @@ fn file_direct_imports(
 /// (Java/C# don't require this either) and not what issue #194 asked for.
 fn transitive_import_closure(
     seeds: Vec<PathBuf>,
-    cache: &mut std::collections::HashMap<PathBuf, tinox_parser::SourceFile>,
+    checks: &mut VisibilityChecks,
     dep_dirs: &[PathBuf],
     missing_deps: &[pm::MissingDep],
 ) -> Result<Vec<PathBuf>, Failure> {
@@ -4860,8 +4889,8 @@ fn transitive_import_closure(
             continue;
         }
         ordered.push(p.clone());
-        for (target, _origin) in file_direct_imports(&p, cache, dep_dirs, missing_deps)? {
-            stack.push(target);
+        for (target, _origin) in checks.direct_imports(&p, dep_dirs, missing_deps)? {
+            stack.push(target.clone());
         }
     }
     Ok(ordered)
@@ -4911,30 +4940,44 @@ fn check_explicit_imports(
     dep_dirs: &[PathBuf],
     missing_deps: &[pm::MissingDep],
 ) -> Result<(), Failure> {
+    check_visibility(entry_path, dep_dirs, missing_deps, &mut VisibilityChecks::default())
+}
+
+fn check_visibility(
+    entry_path: &Path,
+    dep_dirs: &[PathBuf],
+    missing_deps: &[pm::MissingDep],
+    checks: &mut VisibilityChecks,
+) -> Result<(), Failure> {
     let _stage = tinox_common::frontend::Stage::new("visibility");
-    let mut cache: std::collections::HashMap<PathBuf, tinox_parser::SourceFile> =
-        std::collections::HashMap::new();
     let entry_canon = entry_path
         .canonicalize()
         .map_err(|e| format!("Cannot read '{}': {}", entry_path.display(), e))?;
     let mut queue: Vec<PathBuf> = vec![entry_canon];
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut diagnostics = Vec::new();
-    let mut digests: std::collections::HashMap<PathBuf, [u8; 32]> = std::collections::HashMap::new();
 
     while let Some(path) = queue.pop() {
         if !seen.insert(path.clone()) {
             continue;
         }
-        let direct = file_direct_imports(&path, &mut cache, dep_dirs, missing_deps)?;
-        for (target, origin) in &direct {
+        let direct = checks.direct_imports(&path, dep_dirs, missing_deps)?;
+        for (target, origin) in direct {
             if *origin == ImportOrigin::Local {
                 queue.push(target.clone());
             }
         }
 
-        let seeds: Vec<PathBuf> = direct.iter().map(|(p, _)| p.clone()).collect();
-        let prelude_paths = transitive_import_closure(seeds, &mut cache, dep_dirs, missing_deps)?;
+        // Replay failures too. A successful file can still import a broken
+        // local file, so keep following its local edges on a cache hit.
+        if let Some(previous) = checks.checked.get(&path) {
+            diagnostics.extend_from_slice(previous);
+            continue;
+        }
+        let seeds = checks.edges[&path].iter().map(|(p, _)| p.clone()).collect();
+        let prelude_paths = transitive_import_closure(seeds, checks, dep_dirs, missing_deps)?;
+        let cache = &checks.files;
+        let digests = &mut checks.digests;
         // Exclude `path` itself: an import cycle running back through `path`
         // (e.g. two mutually-`import`ing files, see tests/e2e/
         // inherited_static_dispatch's Base.tnx/Derived.tnx) would otherwise
@@ -4971,6 +5014,7 @@ fn check_explicit_imports(
                 &cache[&path], &source_digest, &preludes, &prelude_digests, &path.to_string_lossy()),
             _ => tinox_typecheck::cache::check_with_prelude_cached(&cache[&path], &preludes, &path.to_string_lossy()),
         };
+        let start = diagnostics.len();
         if let Err(bag) = checked {
             for err in bag.errors {
                 let needs_import = is_unresolved_name_error(&err.message);
@@ -4981,6 +5025,7 @@ fn check_explicit_imports(
                 diagnostics.push(diagnostic);
             }
         }
+        checks.checked.insert(path, diagnostics[start..].to_vec());
     }
 
     if diagnostics.is_empty() { Ok(()) } else { Err(Failure(diagnostics)) }
@@ -5010,7 +5055,14 @@ fn is_unresolved_name_error(message: &str) -> bool {
 }
 
 fn prepare_program(input_path: &str) -> Result<(tinox_parser::SourceFile, tinox_typecheck::cache::CheckedProgram), Failure> {
-    prepare_program_covering(input_path, &mut HashSet::new())
+    prepare_program_covering(input_path, &mut ProjectCheck::default())
+}
+
+#[derive(Default)]
+struct ProjectCheck {
+    covered: HashSet<PathBuf>,
+    visibility: HashMap<Option<PathBuf>, VisibilityChecks>,
+    complexity_warnings: HashSet<String>,
 }
 
 /// Like [`prepare_program`], additionally recording in `covered` every file
@@ -5019,7 +5071,7 @@ fn prepare_program(input_path: &str) -> Result<(tinox_parser::SourceFile, tinox_
 /// run already covered.
 fn prepare_program_covering(
     input_path: &str,
-    covered: &mut HashSet<PathBuf>,
+    project: &mut ProjectCheck,
 ) -> Result<(tinox_parser::SourceFile, tinox_typecheck::cache::CheckedProgram), Failure> {
     let source =
         build_cache::read_to_string(input_path).map_err(|e| Failure::new("io", Some(input_path), None, format!("Failed to read file: {e}")))?;
@@ -5043,10 +5095,12 @@ fn prepare_program_covering(
     }
     let (dep_dirs, missing_deps) = load_dep_dirs(&base_dir)?;
     resolve_imports(&mut ast, &base_dir, Path::new(input_path), &mut visited, &dep_dirs, &missing_deps)?;
-    covered.extend(visited.iter().cloned());
+    project.covered.extend(visited);
     // No "Import error:" prefix here: this pass reports more than import
     // problems, and labels the import ones itself (see its own tail).
-    check_explicit_imports(Path::new(input_path), &dep_dirs, &missing_deps)?;
+    let scope = pm::find_project_root_from(&base_dir);
+    let checks = project.visibility.entry(scope).or_default();
+    check_visibility(Path::new(input_path), &dep_dirs, &missing_deps, checks)?;
     synthesize_accessors(&mut ast, input_path)
         .map_err(|e| Failure::new("internal", Some(input_path), None, e))?;
     // NodeIds for the type table (typecheck → codegen)
@@ -5351,7 +5405,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
     drop(annotation_stage);
     validate_program_annotations(&ast, &ann_result, input_path)?;
     check_declared_exceptions(&ast)?;
-    check_complexity(&ast)?;
+    check_complexity(&ast, &mut HashSet::new())?;
     if progress {
         for warning in ann_result.deprecated_warnings.iter().chain(&ann_result.shared_state_warnings) {
             eprintln!("warning: {}", warning);
