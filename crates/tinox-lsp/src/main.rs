@@ -607,11 +607,6 @@ fn resolve_project_local_imports(path: &[String], file_path: &Path) -> Vec<PathB
     Vec::new()
 }
 
-/// Single-file view of [`resolve_project_local_imports`] (first match).
-fn resolve_project_local_import(path: &[String], file_path: &Path) -> Option<PathBuf> {
-    resolve_project_local_imports(path, file_path).into_iter().next()
-}
-
 /// Unsaved editor buffers: returns the open document's text for a path, if any,
 /// so imported files are analysed as the user sees them, not as saved.
 type Overlay<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -1456,8 +1451,8 @@ mod tests {
 
         let importing_from = root.join("demo/dao/PersonDaoImpl.tnx");
         let path = ["demo".to_string(), "model".to_string(), "Person".to_string()];
-        let resolved = resolve_project_local_import(&path, &importing_from);
-        assert_eq!(resolved, Some(root.join("demo/model/Person.tnx")));
+        let resolved = resolve_project_local_imports(&path, &importing_from);
+        assert_eq!(resolved, [root.join("demo/model/Person.tnx")]);
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1486,7 +1481,7 @@ mod tests {
 
         let importing_from = root.join("demo/dao/PersonDaoImpl.tnx");
         let path = ["tinox".to_string(), "core".to_string(), "db".to_string()];
-        assert_eq!(resolve_project_local_import(&path, &importing_from), None);
+        assert!(resolve_project_local_imports(&path, &importing_from).is_empty());
 
         std::fs::remove_dir_all(&root).ok();
     }
