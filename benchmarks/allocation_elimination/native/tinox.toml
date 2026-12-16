@@ -1,0 +1,7 @@
+[package]
+name = "prototype_roots"
+version = "0.1.0"
+compiler = "2.9.8"
+
+[native]
+sources = ["roots.c"]

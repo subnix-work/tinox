@@ -1,0 +1,10 @@
+extern fn probe_header() -> Int64
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        if (probe_header() != 1) { return 1 }
+        return 0
+    }
+}
