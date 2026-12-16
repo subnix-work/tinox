@@ -215,3 +215,51 @@ fn a_fresh_large_block_survives_a_collection_that_starts_as_it_is_returned() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn gc_stress_reports_inclusive_latency_intervals() {
+    let dir = std::env::temp_dir().join(format!("tinox-latency-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Lat.tnx"), include_str!("../../../benchmarks/gc_stress/Lat.tnx")).unwrap();
+    std::fs::write(dir.join("Main.tnx"), r#"import Lat
+class Main
+{
+    fnc main() -> Int32
+    {
+        const lat = Lat::create()
+        println(lat.summary())
+        lat.add(15000)
+        println(lat.interval("p99", 990))
+        lat.add(0)
+        lat.add(1)
+        lat.add(15001)
+        lat.add(549755813888000)
+        lat.add(1099511627776000)
+        for q in [0, 200, 500, 600, 800, 1000]
+        {
+            println(lat.interval("q", q))
+        }
+        return 0
+    }
+}
+"#).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_tinox"))
+        .current_dir(&dir)
+        .args(["build", "Main.tnx", "--release", "-o", "app"])
+        .output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let out = Command::new(dir.join("app")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().map(str::trim).collect::<Vec<_>>(), [
+        "lat_samples=0",
+        "p99_lo_us=8 p99_hi_us=15",
+        "q_lo_us=0 q_hi_us=0",
+        "q_lo_us=1 q_hi_us=1",
+        "q_lo_us=8 q_hi_us=15",
+        "q_lo_us=16 q_hi_us=31",
+        "q_lo_us=549755813888 q_hi_us=1099511627776",
+        "q_lo_us=549755813888 q_hi_us=1099511627776",
+    ]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -3,7 +3,7 @@
 `run.py` builds `Main.tnx` once per collector (`TINOX_GC=tinox|boehm`), runs each workload in fresh
 processes with alternating order, checks that both collectors produce the same checksum and reports
 medians of wall time, CPU seconds, peak RSS, collection count and the mutator stalls seen per batch
-(log2 histogram, so p99 is an upper bucket bound).
+(inclusive log2 histogram intervals).
 
 ```sh
 python3 benchmarks/gc_stress/run.py --runs 3 --scale 0.25 --cpus 0-15 --out /tmp/gc_stress.json
@@ -13,6 +13,27 @@ Workloads: `churn` (short-lived small objects), `trees` (binary-trees), `livehea
 objects plus churn), `mapchurn`, `bigblocks` (large pointer-free strings), `fragment` (mixed sizes,
 random survival), `threads-N` (the churn workload on N threads, total work constant).
 `results.json` holds the raw samples of the run described in the issue.
+
+## Reading the latency data (#762)
+
+New JSON files carry `"latency": "ceil-us-log2-interval-v2"`. Each nonnegative batch
+duration is rounded up to whole microseconds before bucketing. The zero bucket holds only
+zero. Positive buckets cover [1, 1], [2, 3], [4, 7], [8, 15], etc. The last bucket starts
+at 2^39 µs and includes all larger observations. The observed `lat_max_us` caps every upper
+bound, including the last one.
+
+For p50, p99 and p999 (99.9%), `lat_p*_lo_us` and `lat_p*_hi_us` bracket the nearest-rank
+quantile of those rounded observations. For example, 15 µs alone produces [8, 15].
+The table reports the median of each endpoint across runs. A ratio of point estimates
+cannot be inferred from these intervals. With `lat_samples=0` the program omits latency
+fields. This includes threaded workloads whose worker-local histograms are not merged.
+
+The three historical result files below predate this change. Their `lat_p*_us` fields
+encode **lower** edges for positive buckets after truncating nanoseconds to whole µs.
+A value of 8 means [8, 15] in that representation. A value of 1 could represent 0 or 1 µs
+or even an empty histogram. The final bucket has no fixed upper bound. Do not compare
+these fields directly with the new intervals. The wall times and maxima in those files
+were measured independently of the quantile calculation.
 
 ## Results
 

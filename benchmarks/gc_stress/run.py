@@ -108,7 +108,7 @@ def main():
                 print(f"run {run} {case:12} {gc:6} {r}", flush=True)
             if checks["tinox"] != checks["boehm"]:
                 print(f"!! CHECKSUM MISMATCH {case}: {checks}", flush=True)
-    Path(a.out).write_text(json.dumps({"cpus": a.cpus, "runs": a.runs, "results": results}, indent=1))
+    Path(a.out).write_text(json.dumps({"cpus": a.cpus, "runs": a.runs, "latency": "ceil-us-log2-interval-v2", "results": results}, indent=1))
     print(table(results))
 
 
@@ -120,8 +120,13 @@ def med(rs, k):
 def table(results):
     rows = ["| Workload | Metric | Tinox | Boehm | Tinox / Boehm |", "|---|---|---:|---:|---:|"]
     for case, per in results.items():
+        bounds = [(med(per[gc], "lat_p99_lo_us"), med(per[gc], "lat_p99_hi_us"))
+                  for gc in ("tinox", "boehm")]
+        if all(lo is not None and hi is not None for lo, hi in bounds):
+            tinox, boehm = (f"[{lo:g}, {hi:g}]" for lo, hi in bounds)
+            rows.append(f"| {case} | p99 stall interval µs | {tinox} | {boehm} | n/a |")
         for key, label in [("wall_ms", "wall ms"), ("cpu_s", "CPU s"), ("rss_mib", "peak RSS MiB"),
-                           ("lat_p99_us", "p99 stall µs"), ("lat_max_us", "max stall µs"),
+                           ("lat_max_us", "max stall µs"),
                            ("collections", "collections")]:
             t, b = med(per["tinox"], key), med(per["boehm"], key)
             if t is None or b is None:
