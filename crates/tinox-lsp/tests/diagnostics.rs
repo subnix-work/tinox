@@ -109,3 +109,64 @@ fn unsaved_edits_of_an_imported_file_refresh_its_users() {
     assert_eq!(std::fs::read_to_string(&util).unwrap(), util_src, "disk was never touched");
     lsp.shutdown();
 }
+
+/// #755: an editor opens only one tab. Both directory imports and the
+/// current namespace's siblings must be available from disk on first open.
+#[test]
+fn directory_modules_are_visible_on_first_open() {
+    let root = temp_project("d_directory_modules");
+    let src = root.join("src");
+    let files = [
+        (
+            "persistence/entities/Owner.tnx",
+            "namespace persistence.entities { class Owner { var id: Int64 } }",
+        ),
+        (
+            "persistence/entities/Pet.tnx",
+            "namespace persistence.entities { class Pet { var id: Int64 } }",
+        ),
+        (
+            "persistence/dao/OwnerDao.tnx",
+            "module persistence.dao\nimport persistence.entities\n\
+             namespace persistence.dao { class OwnerDao {\n\
+                 fnc find() -> Owner { return Owner { id: 1 } }\n\
+                 fnc pets() -> List<Pet> { return [Pet { id: 2 }] }\n\
+             } }",
+        ),
+        (
+            "business/PetService.tnx",
+            "namespace business { class PetService { fnc count() -> Int64 { return 2 } } }",
+        ),
+        (
+            "business/OwnerService.tnx",
+            "module business\nimport persistence.dao\n\
+             namespace business { class OwnerService {\n\
+                 fnc count() -> Int64 { return OwnerDao::find().id + PetService::count() }\n\
+             } }",
+        ),
+    ];
+    for (name, source) in files {
+        let path = src.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    for name in ["persistence/dao/OwnerDao.tnx", "business/OwnerService.tnx"] {
+        let path = src.join(name);
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut lsp = Lsp::start(&root, false);
+        lsp.open(&path, &source);
+        let first = lsp.diagnostics_for(&path, |_| true);
+        assert!(first.is_empty(), "{name}: {first:?}");
+
+        // A genuine unresolved reference must still be reported in the active buffer.
+        let broken = source.replace("Owner {", "MissingType {").replace("PetService::", "MissingType::");
+        lsp.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": url(&path), "version": 2}, "contentChanges": [{"text": broken}]}),
+        );
+        let errors = lsp.diagnostics_for(&path, |d| !d.is_empty());
+        assert!(errors.iter().any(|d| d["message"].as_str().unwrap_or("").contains("MissingType")), "{errors:?}");
+        lsp.shutdown();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

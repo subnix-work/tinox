@@ -547,13 +547,8 @@ fn find_project_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// `["demo", "dao", "PersonDao"]` + a base directory → `<base>/demo/dao/
-/// PersonDao.tnx`, if that file actually exists. Directory-module imports
-/// (an import whose last segment names a directory of several `.tnx`
-/// files, not a single file — see `tinox`'s own `resolve_module_paths`)
-/// aren't resolved here; this LSP only ever needs ONE type's own
-/// declaration to typecheck against, and the common project-local case
-/// (one class per file, issue #185) is a single file anyway.
+/// Prefer a matching single file. Otherwise load all direct .tnx children
+/// of the module directory in sorted order, as the compiler does (#755).
 fn try_resolve_tnx_file(base: &Path, path: &[String]) -> Vec<PathBuf> {
     let mut rel = PathBuf::new();
     for seg in path {
@@ -577,7 +572,7 @@ fn try_resolve_tnx_file(base: &Path, path: &[String]) -> Vec<PathBuf> {
     files
 }
 
-/// Resolves a project-local import to a real file on disk — a smaller
+/// Resolves a project-local import to its files on disk — a smaller
 /// mirror of `tinox`'s own `resolve_import_target`'s "Local" branch
 /// (relative to the importing file's own directory), plus the project-root
 /// fallback (`src/`, `tests/`, or the manifest dir itself) added for issue
