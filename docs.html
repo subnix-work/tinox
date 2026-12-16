@@ -187,6 +187,14 @@
       color: var(--link);
     }
 
+    pre[data-label]::before {
+      content: attr(data-label);
+      display: block;
+      font: 600 .8rem/1.5 system-ui, sans-serif;
+      color: var(--accent);
+      margin-bottom: .75rem;
+    }
+
     pre {
       background: var(--code-bg);
       border: 1px solid var(--border);
@@ -724,31 +732,71 @@
       Webservern wie Nginx eingesetzt werden.
     </p>
 
-    <div class="info-box">
-      <strong>Kernidee:</strong> Die Produktivität eines frameworks wie Spring Boot oder
-      Quarkus – ohne JVM-Overhead, Garbage-Collector-Pausen oder hohen Speicherverbrauch.
-    </div>
+    <div class="info-box" id="runtime-contract">Tinox 2.9.11 erzeugt mit LLVM native Programme für Linux auf x86-64 und ARM64 mit glibc.
+      Standardmäßig verwaltet der Tinox-GC den Speicher. <code>TINOX_GC=boehm</code> wählt Boehm mit Stop-the-World-Phasen. Beide Varianten können pausieren.
+      Einfaches <code>spawn</code> startet einen pthread. <code>spawn f() on pool</code> nutzt einen begrenzten Executor mit fester Warteschlange.
+      Der geprüfte Dienst-Stack umfasst HTTP/1.1, WebSocket und PostgreSQL. HTTP/2, HTTP/3 und AMQP werden je Paket geprüft.</div>
 
-    <pre><code><span class="kw">import</span> tinox.core.http_server
-<span class="kw">import</span> tinox.core.json
-
-<span class="kw">class</span> <span class="type">SortController</span>
+    <h3>Erstes Programm</h3>
+    <pre data-example="hello" data-label="Ausführbar · docs/guide/examples/basic/Main.tnx"><code>class Main
 {
-    <span class="ann">@POST</span>
-    <span class="ann">@Path</span>(<span class="str">"/sort"</span>)
-    <span class="ann">@Consumes</span>(<span class="type">MediaType</span>.APPLICATION_JSON)
-    <span class="ann">@Produces</span>(<span class="type">MediaType</span>.APPLICATION_JSON)
-    <span class="kw">fn</span> <span class="fn">sort</span>(ctx: <span class="type">HttpContext</span>) -> <span class="type">Nothing</span>
+    fnc main() -&gt; Int32
     {
-        <span class="kw">const</span> root: <span class="type">JsonValue</span> = <span class="type">Json</span>.<span class="fn">parse</span>(ctx.request.body)
-        <span class="kw">const</span> numbers: <span class="type">List</span>&lt;<span class="type">Int64</span>&gt; = <span class="type">Json</span>.<span class="fn">intArrayFromJson</span>(root.<span class="fn">getField</span>(<span class="str">"numbers"</span>))
-        ctx.response.body = <span class="type">Json</span>.<span class="fn">intArrayWrap</span>(<span class="str">"sorted"</span>, numbers.<span class="fn">sort</span>())
+        const name: String = "Tinox"
+        println("Hello, " + name + "!")
+        return 0
     }
 }</code></pre>
-    <p>
-      Dieser Code stellt einen vollständig funktionsfähigen REST-Endpunkt dar –
-      kein Framework-Konfigurationsaufwand, keine XML-Dateien, kein Boilerplate.
-    </p>
+    <p>Als <code>Main.tnx</code> speichern. <code>tinox run Main.tnx</code> gibt <code>Hello, Tinox!</code> aus.</p>
+    <pre data-example="type-error" data-label="Absichtlicher Typfehler · docs/website/Main.tnx"><code>class Main {
+    fnc main() -&gt; Int32 {
+        return "wrong"
+    }
+}</code></pre>
+    <p>In Zeile 3 erwartet der Compiler <code>Int32</code> und meldet für den String <code>TINOX-TYPE-MISMATCH</code>.</p>
+    <h3>HTTP/1.1</h3>
+    <p>Die folgenden Dateien gehören zusammen. Im Verzeichnis <code>examples/rest_auto</code> zuerst <code>tinox install</code>, dann <code>tinox run Main.tnx</code> ausführen.</p>
+    <pre data-example="rest_auto-Main" data-label="Dienstmodul · examples/rest_auto/Main.tnx"><code>import UserController
+
+class Main
+{
+    fnc main() -&gt; Int32
+    {
+        return 0
+    }
+}</code></pre>
+    <pre data-example="rest_auto-UserController" data-label="Dienstmodul · examples/rest_auto/UserController.tnx"><code>import tinox.core.http_server
+
+// Manual-response mode (@HttpContext parameter, -&gt; HttpContext return
+// type) throughout -- these handlers write hardcoded JSON strings
+// straight into ctx.response.body rather than returning a real domain
+// object, so there's nothing for the compiler to auto-serialize; see
+// examples/rest_with_mini/UserController.tnx for the auto-serialize
+// style (returning an actual class/List&lt;class&gt;) instead.
+class UserController
+{
+    @GET
+    @Path("/users")
+    @Produces("application/json")
+    @StatusCode(200)
+    fn listUsers(@HttpContext ctx: HttpContext) -&gt; HttpContext
+    {
+        ctx.response.body = "[{\"id\":1,\"name\":\"Alice\"}]"
+        return ctx
+    }
+
+    @POST
+    @Path("/users")
+    @Consumes("application/json")
+    @Produces("application/json")
+    @StatusCode(201)
+    fn createUser(@HttpContext ctx: HttpContext) -&gt; HttpContext
+    {
+        ctx.response.body = "{\"id\":2,\"name\":\"Bob\"}"
+        return ctx
+    }
+}</code></pre>
+    <p>Die Dokumentationsprüfung baut beide Dienste mit <code>http_server 1.2.15</code> und <code>json 1.1.13</code>. Sie startet keine Listener.</p>
   </section>
 
   <!-- ══════════════════════════════════════ -->
@@ -812,8 +860,7 @@
       <div class="card">
         <div class="icon">🧵</div>
         <h4>1:1 Threading</h4>
-        <p>Jeder <code>spawn</code>-Aufruf erstellt einen echten OS-Thread (pthread).
-        Volle Parallelität auf mehreren CPU-Kernen.</p>
+        <p>Einfaches <code>spawn</code> erzeugt einen pthread. Ein Executor verwendet seine Worker erneut.</p>
       </div>
     </div>
 
@@ -830,7 +877,7 @@
       nach einem vollständigen Ausdruck mit <code>(</code>, <code>[</code>, <code>-</code>
       oder <code>+</code> beginnt, ist ein harter Fehler &ndash; der Compiler rät nie, ob sie
       die vorige Zeile fortsetzt. Enum-Varianten stehen je eine pro Zeile.</p>
-    <pre><code><span class="kw">const</span> total = first +
+    <pre data-example="continuation" data-label="Ausschnitt, kein eigenständiges Programm"><code><span class="kw">const</span> total = first +
     second +
     third
 
@@ -994,10 +1041,7 @@
 
     </div>
 
-    <div class="info-box green">
-      <strong>Ergebnis:</strong> Ein einzelnes, statisch verlinktes Binary ohne
-      externe Abhängigkeiten (außer der C-Standardbibliothek). Startzeit: &lt;1ms.
-    </div>
+    <div class="info-box green">Das native Linux-Programm kann dynamische Bibliotheken benötigen. Prüfe die Abhängigkeiten des konkreten Builds mit <code>ldd</code>.</div>
   </section>
 
   <!-- ══════════════════════════════════════ -->
@@ -1014,12 +1058,7 @@
       Native Builds auf Linux x86-64 und ARM64 mit glibc verwenden den Tinox-GC. Mit <code>TINOX_GC=boehm</code> beim Bauen lässt sich Boehm auswählen.
       Beide Collectoren verfolgen Referenzen und geben unerreichbare Objekte frei. Das gilt auch für REPL, <code>--checked</code> und <code>tinox docker --source-build</code>.
     </p>
-    <p>
-      Für häufige Operationen (Sort, JSON-Parsing) werden
-      <strong>thread-lokale statische Puffer</strong> verwendet, die einmal alloziert
-      und dann wiederverwendet werden – das eliminiert den malloc-Overhead im
-      Request-kritischen Pfad komplett.
-    </p>
+    <p>Wiederverwendete Puffer können Allokationen reduzieren. Der tatsächliche Speicherverbrauch hängt von den Daten und den aufgerufenen Methoden ab.</p>
 
     <h3>Collections</h3>
     <table>
@@ -1034,7 +1073,7 @@
     <h3>Async &amp; Concurrency</h3>
     <p>
       Das Concurrency-Modell basiert auf POSIX-Threads (<code>pthreads</code>).
-      <code>spawn</code> erstellt einen echten OS-Thread. Channels nutzen intern
+      Einfaches <code>spawn</code> erstellt einen echten OS-Thread. Channels nutzen intern
       eine Linked-List-Queue mit Mutex und Condition Variable.
     </p>
 
@@ -1050,7 +1089,7 @@
       Fehler. Nach Ende des besitzenden Scopes sind Handles ungültig; weitere
       Verwendung scheitert sichtbar. Tasks bleiben beim Besitzer; nach außen
       sollte der bereits erwartete Ergebniswert zurückgegeben werden.</p>
-    <pre><code>try {
+    <pre data-example="scope" data-label="Ausschnitt, kein eigenständiges Programm"><code>try {
     scope {
         taskSetDeadline(250) // Duration from now, in monotonic milliseconds.
         const task: Task&lt;String&gt; = spawn Main::load()
@@ -1102,22 +1141,46 @@
       koordinierten Start, Health-Status und geordnetes Herunterfahren. Beide Angaben
       sind optionale positive Millisekunden (Standard: 30000 und 5000; Maximum: 3600000).
       Der Koordinator startet vor Datenbankinitialisierung und eager DI.</p>
-    <pre><code>@ApplicationComponent
-@Synchronized
-class Resources {
-    @OnStart
-    fn start() -&gt; Nothing { /* Initialize resources before listeners start. */ }
-    @Readiness
-    fn ready() -&gt; Bool { return true }
-    @Liveness
-    fn live() -&gt; Bool { return true }
-    @OnStop
-    fn stop() -&gt; Nothing { /* Dispose resources after callbacks and tasks finish. */ }
-}
+    <pre data-example="service_lifecycle-Api" data-label="Dienstmodul · examples/service_lifecycle/Api.tnx"><code>import tinox.core.http_server
+import Resources
+
+@HttpRequestScoped
+class Api {
+    @Inject private var resources: Resources
+    @GET
+    @Path("/hello")
+    fn hello() -&gt; String {
+        return "Service resource readiness: " + toString(this.resources.ready())
+    }
+}</code></pre>
+    <pre data-example="service_lifecycle-Main" data-label="Dienstmodul · examples/service_lifecycle/Main.tnx"><code>import Api
 
 @Service(30000, 5000)
 class Main {
-    fnc main() -&gt; Int32 { return 0 }
+    fnc main() -&gt; Int32 {
+        if (!serviceAwaitReady(29000)) { return 1 }
+        println(serviceStatusJson())
+        return 0
+    }
+}</code></pre>
+    <pre data-example="service_lifecycle-Resources" data-label="Dienstmodul · examples/service_lifecycle/Resources.tnx"><code>@ApplicationComponent
+@Synchronized
+class Resources {
+    private var available: Bool = false
+    @OnStart
+    fn start() -&gt; Nothing {
+        this.available = true
+        println("Resources initialized")
+    }
+    @Readiness
+    fn ready() -&gt; Bool { return this.available }
+    @Liveness
+    fn live() -&gt; Bool { return true }
+    @OnStop
+    fn stop() -&gt; Nothing {
+        this.available = false
+        println("Resources closed after active requests finished")
+    }
 }</code></pre>
     <p>Komponente und annotierte Controller/Endpoints aus der Einstiegsdatei importieren.
       Hooks sind synchrone Instanzmethoden ohne Parameter auf nichtgenerischen
@@ -1180,7 +1243,7 @@ class Main {
       eines injizierten Feldes im Singleton-Controller beim Dispatch bietet keine sichere
       Request-Isolation. Der Compiler warnt vor solchen Abhängigkeiten sowie öffentlichen
       oder ungeschützten veränderlichen Singleton-Feldern.</p>
-    <pre><code>@ApplicationComponent
+    <pre data-example="monitor" data-label="Ausschnitt, kein eigenständiges Programm"><code>@ApplicationComponent
 @Synchronized
 class Counter {
     private var value: Int64 = 0
@@ -1261,41 +1324,27 @@ class Api {
       kurzen String pro Skalarwert.</p>
 
     <h3>Zusammengesetzte Typen</h3>
-    <pre><code><span class="kw">const</span> numbers: <span class="type">List</span>&lt;<span class="type">Int64</span>&gt; = [<span class="num">1</span>, <span class="num">2</span>, <span class="num">3</span>]                 <span class="cmt">// Array</span>
+    <pre data-example="values" data-label="Ausschnitt, kein eigenständiges Programm"><code><span class="kw">const</span> numbers: <span class="type">List</span>&lt;<span class="type">Int64</span>&gt; = [<span class="num">1</span>, <span class="num">2</span>, <span class="num">3</span>]                 <span class="cmt">// Array</span>
 <span class="kw">const</span> ages: <span class="type">Map</span>&lt;<span class="type">String</span>, <span class="type">Int32</span>&gt; = @{<span class="str">"Alice"</span> => <span class="num">30</span>}  <span class="cmt">// Map/Dictionary</span>
 <span class="kw">const</span> pair: (<span class="type">Int32</span>, <span class="type">String</span>) = (<span class="num">42</span>, <span class="str">"hello"</span>)           <span class="cmt">// Tuple</span>
 <span class="kw">const</span> name: <span class="type">String</span>? = <span class="kw">null</span>                             <span class="cmt">// Nullable</span>
-<span class="kw">const</span> fn add: <span class="kw">fn</span>(<span class="type">Int32</span>, <span class="type">Int32</span>) -> <span class="type">Int32</span> = |a, b| a + b <span class="cmt">// Funktionstyp</span></code></pre>
+<span class="kw">const</span> add: <span class="kw">fnc</span>(<span class="type">Int32</span>, <span class="type">Int32</span>) -> <span class="type">Int32</span> = |a, b| a + b <span class="cmt">// Funktionstyp</span></code></pre>
 
     <h3>Generics</h3>
-    <p>
-      Tinox unterstützt parametrische Polymorphie mittels <em>Monomorphisierung</em>:
-      Für jede konkrete Typisierung wird eine eigene Funktion erzeugt – wie in C++ Templates
-      oder Rust. Es gibt keinen Laufzeit-Overhead durch Typ-Erasure (wie in Java).
-    </p>
-    <pre><code><span class="kw">fn</span> <span class="fn">max</span>&lt;<span class="type">T</span>&gt;(a: <span class="type">T</span>, b: <span class="type">T</span>) -> <span class="type">T</span>
+    <p>Klassen und Methoden können Typparameter deklarieren. Hier steht <code>T</code> für den Typ des gespeicherten Werts.</p>
+    <pre data-example="generics" data-label="Ausschnitt, kein eigenständiges Programm"><code>class Box&lt;T&gt;
 {
-    <span class="kw">if</span> a > b { <span class="kw">return</span> a }
-    <span class="kw">return</span> b
-}
-
-<span class="kw">class</span> <span class="type">Box</span>&lt;<span class="type">T</span>&gt;
-{
-    <span class="kw">var</span> value: <span class="type">T</span>
+    var value: T
 }</code></pre>
   </section>
 
   <!-- ══════════════════════════════════════ -->
   <section id="oo">
     <h2>Objektorientierung</h2>
-    <p>
-      Tinox ist eine hybride Sprache – objektorientiert mit Klassen, Vererbung und
-      Interfaces, aber auch prozedurale freie Funktionen und funktionale Konzepte
-      (Lambdas, Higher-Order Functions) sind möglich.
-    </p>
+    <p>Eine Datei enthält höchstens eine Klasse, ein Interface oder ein Enum. Der Dateiname entspricht dem Typnamen. Mehrere Typen in einem Ausschnitt gehören in getrennte Dateien.</p>
 
     <h3>Klassen</h3>
-    <pre><code><span class="kw">class</span> <span class="type">Animal</span>
+    <pre data-example="inheritance" data-label="Ausschnitt, kein eigenständiges Programm"><code><span class="kw">class</span> <span class="type">Animal</span>
 {
     <span class="kw">var</span> name: <span class="type">String</span>
     <span class="kw">var</span> age:  <span class="type">Int32</span>
@@ -1320,7 +1369,7 @@ class Api {
 }</code></pre>
 
     <h3>Interfaces &amp; Polymorphismus</h3>
-    <pre><code><span class="kw">interface</span> <span class="type">Serializable</span>
+    <pre data-example="interfaces" data-label="Ausschnitt, kein eigenständiges Programm"><code><span class="kw">interface</span> <span class="type">Serializable</span>
 {
     <span class="kw">fn</span> <span class="fn">serialize</span>() -> <span class="type">String</span>
 }
@@ -1399,7 +1448,7 @@ class Api {
         <tr><td><code>enum</code></td><td>Aufzählungstyp</td></tr>
         <tr><td><code>extends</code></td><td>Einfachvererbung</td></tr>
         <tr><td><code>implements</code></td><td>Interface-Implementierung</td></tr>
-        <tr><td><code>spawn</code></td><td>Neuen Thread starten; der Ausdruck hat den Typ <code>Task&lt;T&gt;</code> (<code>T</code> = Rückgabetyp der Funktion)</td></tr>
+        <tr><td><code>spawn</code></td><td>Ohne Executor einen neuen Thread starten. Der Ausdruck hat den Typ <code>Task&lt;T&gt;</code> (<code>T</code> = Rückgabetyp der Funktion)</td></tr>
                 <tr><td><code>scope { ... }</code></td><td>Strukturierte Nebenläufigkeit: jeder <code>spawn</code> lexikalisch im Block gehört dazu, und beim Verlassen des Blocks (normal, per <code>return</code>/<code>break</code> oder <code>throw</code>) werden alle gejoint. Ein Kind-Fehler, den niemand awaitet hat, wird am Blockende erneut geworfen; hat der Block selbst geworfen, gewinnt dessen Fehler und Kind-Fehler werden auf stderr gemeldet. Ein <code>throw</code> in einer gespawnten Funktion wirft <code>await</code> erneut. <code>scope</code> ist kontextuell, kein reserviertes Wort. Ein <code>spawn</code> in einer Closure im Block gehört nicht dazu</td></tr>
         <tr><td><code>await</code></td><td>Auf einen <code>Task&lt;T&gt;</code> warten und dessen <code>T</code> liefern (String, Float64, Bool, Klassen, ... nicht nur Int64); erneutes <code>await</code> auf denselben Task liefert dasselbe Ergebnis. <code>Task</code> ist ein eingebauter Typname und kann nicht mehr für eigene Klassen verwendet werden</td></tr>
         <tr><td><code>defer</code></td><td>Code beim Verlassen des Scopes ausführen</td></tr>
@@ -1428,7 +1477,7 @@ class Api {
       bedeutet manueller Modus (die Methode baut <code>ctx.response</code> selbst auf),
       jeder andere Typ wird automatisch als JSON serialisiert.
     </p>
-    <pre><code><span class="cmt">// Auto-Serialize: Rückgabewert wird automatisch zu JSON</span>
+    <pre data-example="responses" data-label="Ausschnitt, kein eigenständiges Programm"><code><span class="cmt">// Auto-Serialize: Rückgabewert wird automatisch zu JSON</span>
 <span class="ann">@GET</span>
 <span class="ann">@Path</span>(<span class="str">"/users/:id"</span>)
 <span class="ann">@Produces</span>(<span class="type">MediaType</span>.APPLICATION_JSON)
@@ -1475,7 +1524,7 @@ class Api {
     </table>
 
     <h3>Serialisierung</h3>
-    <pre><code><span class="ann">@JsonSerializable</span>
+    <pre data-example="serialisation" data-label="Ausschnitt, kein eigenständiges Programm"><code><span class="ann">@JsonSerializable</span>
 <span class="kw">class</span> <span class="type">User</span>
 {
     <span class="kw">var</span> id:   <span class="type">Int64</span>
@@ -1632,7 +1681,7 @@ class Api {
       <strong>JSON-RPC über stdio</strong> mit dem Editor.
     </p>
 
-    <pre><code>Editor (Eclipse, VS Code, Neovim …)
+    <pre data-example="lsp" data-label="Diagramm"><code>Editor (Eclipse, VS Code, Neovim …)
       │
       │  JSON-RPC über stdin/stdout
       ▼
@@ -1813,7 +1862,7 @@ Lex → Parse → Typecheck → Antworten an Editor</code></pre>
       <code>epoll_wait()</code>-Aufruf liefert alle Verbindungen, die lesebereite Daten
       haben – in einem einzigen Systemaufruf.
     </p>
-    <pre><code><span class="cmt">// Konzept (vereinfacht):</span>
+    <pre data-example="event-loop" data-label="Pseudocode"><code><span class="cmt">// Konzept (vereinfacht):</span>
 epoll_fd = epoll_create1(0)
 <span class="cmt">// Alle aktiven Verbindungen registrieren...</span>
 <span class="kw">while</span> (true)
@@ -1830,15 +1879,11 @@ epoll_fd = epoll_create1(0)
     <p>
       Mit <code>SO_REUSEPORT</code> können mehrere Threads (oder Prozesse) gleichzeitig
       auf demselben Port lauschen. Der Linux-Kernel verteilt eingehende Verbindungen
-      automatisch auf die verfügbaren Listener – ohne Locks, ohne Engpässe.
+      automatisch auf die verfügbaren Listener.
     </p>
 
     <h3>Thread-lokale Puffer</h3>
-    <p>
-      Jeder HTTP-Worker-Thread hat seinen eigenen statischen Puffer für Request-Daten,
-      Response-Daten und JSON-Parsing. Diese Puffer werden nie freigegeben und
-      wiederverwendet – das eliminiert malloc/free im kritischen Request-Pfad vollständig.
-    </p>
+    <p>Die HTTP-Worker können Speicher für weitere Anfragen wiederverwenden. Handler und Serialisierung können zusätzliche Objekte anlegen.</p>
 
     <h3>Nebenl&auml;ufigkeits-Budgets &amp; Overload-Behandlung</h3>
     <p>
@@ -1920,11 +1965,7 @@ epoll_fd = epoll_create1(0)
       Linux x86_64.
     </p>
 
-    <div class="info-box yellow">
-      <strong>Hinweis:</strong> Quarkus wurde mit native-image kompiliert – also ebenfalls
-      ohne JVM-Overhead. Der Vergleich ist daher fair: beide Systeme laufen als native
-      Linux-Binary.
-    </div>
+    <div class="info-box yellow">Historische Messung. Die Werte hängen vom Aufbau ab und gelten nicht für alle Anwendungen.</div>
   </section>
 
   <!-- ══════════════════════════════════════ -->
@@ -1935,16 +1976,16 @@ epoll_fd = epoll_create1(0)
       <div class="pros">
         <h4>✓ Vorteile</h4>
         <ul>
-          <li>Sehr geringe Latenz und hoher Durchsatz dank LLVM + epoll</li>
+          <li>Native Codegenerierung mit LLVM und HTTP-Verarbeitung über epoll</li>
           <li>GC – automatisches Speichermanagement ohne Borrow-Checker-Komplexität</li>
-          <li>Geringe Startup-Zeit (&lt;1ms) – ideal für Serverless/Lambda</li>
+          <li>Native Programme ohne JVM</li>
           <li>Java-ähnliche Syntax – niedrige Einstiegshürde für Backend-Entwickler</li>
           <li>Annotation-gesteuertes REST: minimaler Boilerplate</li>
           <li>Vollständiges Tooling: LSP, Eclipse-Plugin, REPL, Formatter</li>
           <li>Standardbibliothek in der Sprache selbst geschrieben</li>
           <li>Kleiner Binärfüßabdruck – kein Framework als Laufzeitabhängigkeit</li>
           <li>Eingebettete Stdlib im LSP – kein Konfigurationsaufwand</li>
-          <li>Cross-Platform durch LLVM (Linux, macOS, Windows möglich)</li>
+          <li>Native Linux-Ziele mit glibc auf x86-64 und ARM64</li>
         </ul>
       </div>
       <div class="cons">
@@ -1955,10 +1996,10 @@ epoll_fd = epoll_create1(0)
           <li>Keine standardisierte Spezifikation – Sprache ändert sich schnell</li>
           <li>Compiler-Fehler noch nicht so hilfreich wie bei Rust oder Go</li>
           <li>Kein vollständiges Modulsystem mit echter Trennung zwischen Projekten</li>
-          <li>Keine Borrow-Checker-Sicherheit – Use-after-free theoretisch möglich (GC verhindert aber Leaks)</li>
+          <li>Erreichbare Objekte können dauerhaft Speicher belegen.</li>
           <li>Lange Compile-Zeiten durch LLVM (bei großen Projekten)</li>
           <li>Keine Windows-Unterstützung (epoll ist Linux-spezifisch)</li>
-          <li>Noch keine stabilen Releases – pre-1.0</li>
+          <li>Pakete erfordern die passende Compiler-Version.</li>
           <li>Dünne Community und Dokumentation bisher</li>
         </ul>
       </div>
@@ -1975,7 +2016,7 @@ epoll_fd = epoll_create1(0)
         <tr><td>Java / Kotlin</td><td>GC</td><td>Hoch (kein UAF)</td><td>GC-Pausen</td></tr>
         <tr><td>Rust</td><td>Ownership + Borrow-Checker</td><td>Sehr hoch (compile-time)</td><td>Maximal</td></tr>
         <tr><td>Go</td><td>GC (concurrent)</td><td>Hoch</td><td>Gut</td></tr>
-        <tr><td><strong>Tinox</strong></td><td>Konservativer GC</td><td>GC verhindert Leaks</td><td>Sehr hoch</td></tr>
+        <tr><td><strong>Tinox</strong></td><td>Konservativer GC</td><td>Verwalteter Speicher</td><td>Sehr hoch</td></tr>
         <tr><td>C/C++</td><td>Manuell</td><td>Entwicklerverantwortung</td><td>Maximal</td></tr>
       </tbody>
     </table>
@@ -1989,27 +2030,17 @@ epoll_fd = epoll_create1(0)
       <div class="usecase">
         <div class="uc-icon">🌐</div>
         <h4>Hochperformante REST-APIs</h4>
-        <p>
-          Microservices mit sehr niedrigen Latenzanforderungen (Trading, Echtzeit-Systeme).
-          Annotation-gesteuertes Routing, kein Framework-Overhead.
-        </p>
+        <p>Annotationen binden HTTP-Routen an Methoden. Latenz und Durchsatz am eigenen Dienst messen.</p>
       </div>
       <div class="usecase">
         <div class="uc-icon">⚡</div>
         <h4>Serverless / Edge Computing</h4>
-        <p>
-          Kaltstart &lt;1ms dank nativer Binary ohne JVM oder Node.js. Ideal für
-          AWS Lambda, Cloudflare Workers (nativer Modus), Edge-Funktionen.
-        </p>
+        <p>Die Startzeit hängt vom Programm, seinen Abhängigkeiten und der Umgebung ab.</p>
       </div>
       <div class="usecase">
         <div class="uc-icon">🔧</div>
         <h4>System-Werkzeuge &amp; CLIs</h4>
-        <p>
-          Mit <code>@Command</code>/<code>@Option</code>/<code>@Argument</code>
-          lassen sich CLI-Tools mit minimalem Aufwand entwickeln. Native Binary ohne
-          Laufzeitabhängigkeiten.
-        </p>
+        <p>Mit <code>@Command</code> entstehen native CLI-Programme. Die benötigten Bibliotheken hängen vom Build ab.</p>
       </div>
       <div class="usecase">
         <div class="uc-icon">📊</div>
@@ -2022,10 +2053,7 @@ epoll_fd = epoll_create1(0)
       <div class="usecase">
         <div class="uc-icon">🔒</div>
         <h4>Sicherheitskritische Dienste</h4>
-        <p>
-          Deterministisches Laufzeitverhalten durch konservativen GC mit
-          vorhersehbarem Verhalten. Annotationen für Sensitivität und Maskierung eingebaut.
-        </p>
+        <p>Annotationen zur Maskierung sensibler Werte unterstützen die Protokollierung. Die Laufzeit garantiert keine festen Antwortzeiten.</p>
       </div>
       <div class="usecase">
         <div class="uc-icon">🎓</div>
@@ -2080,7 +2108,7 @@ epoll_fd = epoll_create1(0)
         </tr>
         <tr>
           <td>Speichersicherheit</td>
-          <td>GC-geschützt (keine Leaks)</td>
+          <td>Verwalteter Speicher</td>
           <td>GC-geschützt</td>
           <td>GC-geschützt</td>
           <td>Compile-time</td>
@@ -2102,14 +2130,7 @@ epoll_fd = epoll_create1(0)
           <td>Kein Standard</td>
           <td>Keine</td>
         </tr>
-        <tr>
-          <td>Startup-Zeit</td>
-          <td>&lt;1ms</td>
-          <td>JVM: 1–3s; Native: ~10ms</td>
-          <td>~5ms</td>
-          <td>&lt;1ms</td>
-          <td>&lt;1ms</td>
-        </tr>
+
         <tr>
           <td>IDE-Tooling</td>
           <td>LSP + Eclipse</td>
@@ -2146,11 +2167,7 @@ epoll_fd = epoll_create1(0)
     </table>
 
     <div class="info-box">
-      <strong>Positionierung:</strong> Tinox füllt eine Nische zwischen Go und C:
-      produktivere Syntax als C/C++, ohne den GC-Overhead von Go oder Java,
-      mit eingebautem REST-Framework das Spring Boot oder Quarkus in Bezug auf
-      Entwicklerkomfort annähert – aber bei der Performance übertrifft.
-    </div>
+      Die Wahl der Sprache hängt vom Einsatzgebiet ab. Für einen Vergleich müssen Lastprofil, Ressourcen und Fehlerraten übereinstimmen.</div>
   </section>
 
 
@@ -2710,7 +2727,7 @@ epoll_fd = epoll_create1(0)
   </div>
 
   <h3>Entity-Definition</h3>
-  <div class="card"><pre><code>@Entity
+  <div class="card"><pre data-example="entity" data-label="Ausschnitt, kein eigenständiges Programm"><code>@Entity
 @Table("users")
 class User {
     @Id @GeneratedValue
@@ -2724,7 +2741,7 @@ class User {
 }</code></pre></div>
 
   <h3>tinox.toml – [database]-Konfiguration</h3>
-  <div class="card"><pre><code># PostgreSQL
+  <div class="card"><pre data-example="database" data-label="Konfigurationsauszug"><code># PostgreSQL
 [database]
 driver = "postgres"
 url    = "postgres://user:pass@localhost:5432/mydb"
@@ -2741,7 +2758,7 @@ driver = "sqlite"
 url    = "sqlite:///path/to/database.db"</code></pre></div>
 
   <h3>Lambda-Query-DSL</h3>
-  <div class="card"><pre><code>// Alle Nutzer über 18, alphabetisch, max. 10 Ergebnisse
+  <div class="card"><pre data-example="query" data-label="Ausschnitt, kein eigenständiges Programm"><code>// Alle Nutzer über 18, alphabetisch, max. 10 Ergebnisse
 const adults: List&lt;User&gt; = DB::of(User)
     .filter(u -&gt; u.age &gt; 18)
     .orderBy(u -&gt; u.name)
@@ -2775,7 +2792,7 @@ const n: Int64 = DB::of(User)
   </div>
 
   <h3>Speichern, Ändern, Löschen</h3>
-  <div class="card"><pre><code>// INSERT (ID wird von der DB gesetzt)
+  <div class="card"><pre data-example="persistence" data-label="Ausschnitt, kein eigenständiges Programm"><code>// INSERT (ID wird von der DB gesetzt)
 const user: User = User {}
 user.name = "Alice"
 user.age  = 30

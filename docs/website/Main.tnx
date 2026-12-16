@@ -1,0 +1,5 @@
+class Main {
+    fnc main() -> Int32 {
+        return "wrong"
+    }
+}

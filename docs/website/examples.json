@@ -1,0 +1,247 @@
+{
+  "compiler": "2.9.11",
+  "runtime": {
+    "de": "a4f01b8628da41ea4be5bc33a8286a132311995d1eb35dd7c6e416750c9b8397",
+    "en": "fe7f9fa73f80859e684b8ec6343c0e9852780653a5d6f7fd50f10721e187c054"
+  },
+  "services": {
+    "rest_auto": {
+      "http_server": "1.2.15",
+      "json": "1.1.13"
+    },
+    "service_lifecycle": {
+      "http_server": "1.2.15",
+      "json": "1.1.13"
+    }
+  },
+  "examples": {
+    "hello": {
+      "kind": "run",
+      "source": "docs/guide/examples/basic/Main.tnx",
+      "label": {
+        "de": "Ausführbar · docs/guide/examples/basic/Main.tnx",
+        "en": "Runnable · docs/guide/examples/basic/Main.tnx"
+      },
+      "stdout": "Hello, Tinox!\n"
+    },
+    "type-error": {
+      "kind": "invalid",
+      "source": "docs/website/Main.tnx",
+      "label": {
+        "de": "Absichtlicher Typfehler · docs/website/Main.tnx",
+        "en": "Intentional type error · docs/website/Main.tnx"
+      },
+      "diagnostic": {
+        "code": "TINOX-TYPE-MISMATCH",
+        "expected": "Int32",
+        "actual": "String",
+        "line": 3
+      }
+    },
+    "rest_auto-Main": {
+      "kind": "service",
+      "source": "examples/rest_auto/Main.tnx",
+      "label": {
+        "de": "Dienstmodul · examples/rest_auto/Main.tnx",
+        "en": "Service file · examples/rest_auto/Main.tnx"
+      }
+    },
+    "rest_auto-UserController": {
+      "kind": "service",
+      "source": "examples/rest_auto/UserController.tnx",
+      "label": {
+        "de": "Dienstmodul · examples/rest_auto/UserController.tnx",
+        "en": "Service file · examples/rest_auto/UserController.tnx"
+      }
+    },
+    "continuation": {
+      "kind": "fragment",
+      "digest": {
+        "de": "104b4e9cccbe43eb0a41aeec29f0bf606fd8d22aa3c22c841540864ea39505e1",
+        "en": "104b4e9cccbe43eb0a41aeec29f0bf606fd8d22aa3c22c841540864ea39505e1"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "scope": {
+      "kind": "fragment",
+      "digest": {
+        "de": "377db3061827dff9004b5d8c1c6a4b2fa9d1e3966dfe385d3ad7db58163b52ec",
+        "en": "377db3061827dff9004b5d8c1c6a4b2fa9d1e3966dfe385d3ad7db58163b52ec"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "service_lifecycle-Api": {
+      "kind": "service",
+      "source": "examples/service_lifecycle/Api.tnx",
+      "label": {
+        "de": "Dienstmodul · examples/service_lifecycle/Api.tnx",
+        "en": "Service file · examples/service_lifecycle/Api.tnx"
+      }
+    },
+    "service_lifecycle-Main": {
+      "kind": "service",
+      "source": "examples/service_lifecycle/Main.tnx",
+      "label": {
+        "de": "Dienstmodul · examples/service_lifecycle/Main.tnx",
+        "en": "Service file · examples/service_lifecycle/Main.tnx"
+      }
+    },
+    "service_lifecycle-Resources": {
+      "kind": "service",
+      "source": "examples/service_lifecycle/Resources.tnx",
+      "label": {
+        "de": "Dienstmodul · examples/service_lifecycle/Resources.tnx",
+        "en": "Service file · examples/service_lifecycle/Resources.tnx"
+      }
+    },
+    "monitor": {
+      "kind": "fragment",
+      "digest": {
+        "de": "00abb37fc67ea6e7a7c2b9f1a34a39cd3568a6dd7507524c2aed3a3d7c4b8b33",
+        "en": "00abb37fc67ea6e7a7c2b9f1a34a39cd3568a6dd7507524c2aed3a3d7c4b8b33"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "values": {
+      "kind": "fragment",
+      "digest": {
+        "de": "4e48b20871d2aedf99aa98ee914dabc880150f6343fa0099cc9729295dc1b623",
+        "en": "21db5a6825f0821947bb4e5928f5ab1b8b0f74fb51c35e2e4f76bfff6a122c7a"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "generics": {
+      "kind": "fragment",
+      "digest": {
+        "de": "94ddf4ba11e8c4c03d029f2427e0ca939c60b231cb6ad4b43e3d58a2e9dbb30e",
+        "en": "94ddf4ba11e8c4c03d029f2427e0ca939c60b231cb6ad4b43e3d58a2e9dbb30e"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "inheritance": {
+      "kind": "fragment",
+      "digest": {
+        "de": "176d38a4fcd84c7c5b9188419a0f01f8bf8ac58ca1c0d958f52f32c6d66a4d18",
+        "en": "fb1f7abcd08939447fc0483d982cdf2f97bc11099608227ea0162c595ab8de42"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "interfaces": {
+      "kind": "fragment",
+      "digest": {
+        "de": "89e68cc36532adca9166b925f2627d21e3cfd8a579e6833b0bfba0c94ecf17d7",
+        "en": "89e68cc36532adca9166b925f2627d21e3cfd8a579e6833b0bfba0c94ecf17d7"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "responses": {
+      "kind": "fragment",
+      "digest": {
+        "de": "4ec385a840d725a9232826438e33756786c0491727b963b6b581aaeca14585e2",
+        "en": "d51dc638a3d75321a8f8385f94bc9a5e8bf285d426a6691b302874eeb9de4353"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "serialisation": {
+      "kind": "fragment",
+      "digest": {
+        "de": "14e22717976aec2f9e2b734d3f1e7cfcde5af0a5aa5f24704d43b17fcda8289f",
+        "en": "4d3117eb464a389f925f461c69c35b26898e63d69af1dc49160e7ac9bc578a0f"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "lsp": {
+      "kind": "diagram",
+      "digest": {
+        "de": "d2890cad7390e3286312f85944466d496693687ae561f803e7b79ba5110799e9",
+        "en": "a8eda3fafb82e9970e6aa5afc75900c4a7ba130ff95a0b8e0fb599cd403953a5"
+      },
+      "label": {
+        "de": "Diagramm",
+        "en": "Diagram"
+      }
+    },
+    "event-loop": {
+      "kind": "pseudocode",
+      "digest": {
+        "de": "3c47708f75f8f1fb2139b6ebf548947ff80d10e22796f157ef36c311b1ce1466",
+        "en": "63306a26cef7d6977a4c42dab01504331a4768cba54d9d561b61c3ed6adcf999"
+      },
+      "label": {
+        "de": "Pseudocode",
+        "en": "Pseudocode"
+      }
+    },
+    "entity": {
+      "kind": "fragment",
+      "digest": {
+        "de": "5634385005d0ae7a09f79409bf5a1b5cf185144ca8910506190bd0f6f28b28a5",
+        "en": "5634385005d0ae7a09f79409bf5a1b5cf185144ca8910506190bd0f6f28b28a5"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "database": {
+      "kind": "config",
+      "digest": {
+        "de": "c7882650a4c67aa7a7e0edc90d8ec9fb4cfd740ee738800631f0fdb79bd85c35",
+        "en": "08c3feadbb4df22ad6b64fe564d078167eaa6ca9050a91ddd247b94f7bedc794"
+      },
+      "label": {
+        "de": "Konfigurationsauszug",
+        "en": "Configuration fragment"
+      }
+    },
+    "query": {
+      "kind": "fragment",
+      "digest": {
+        "de": "3f4cafa0b63439aabae455939eecef814ffb4c86d5b7d260551f23a09bbe8861",
+        "en": "ec4219db397b962c9eddc065df4c36dd88e13e03400c9bb1075b70e2e58651f3"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    },
+    "persistence": {
+      "kind": "fragment",
+      "digest": {
+        "de": "39e0a2fb599a7a3fca50028a9f5e05fa366a58a299ae55064a0549f3cab9c6f1",
+        "en": "3cc23bb99a20a0b70a3f2b3a80fc52be2eeecc104ba2f38c3d4630204e66b36d"
+      },
+      "label": {
+        "de": "Ausschnitt, kein eigenständiges Programm",
+        "en": "Illustration, requires context"
+      }
+    }
+  }
+}
