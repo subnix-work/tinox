@@ -274,3 +274,4 @@ workspace-stdlib:
 .PHONY: service-benchmark-test
 service-benchmark-test:
 	python3 -m unittest discover -s benchmarks/service_latency -p '*_test.py'
+	python3 -m unittest discover -s benchmarks/cross_stack -p '*_test.py'

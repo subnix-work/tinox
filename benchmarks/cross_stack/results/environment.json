@@ -1,0 +1,83 @@
+{
+  "images": {
+    "tinox": {
+      "executable_bytes": 537712,
+      "image_bytes": 15867404,
+      "files": {
+        "Dockerfile": "93ef8797e4c662711e7d8bef14ec88f7e6ba7f6c2209e2b47bafae8bedc199bd",
+        "app": "4bed2597fa4f6c0646f8a265aa87597139762271a74f3bab673df197d3fba96e",
+        "ld-linux-x86-64.so.2": "2dcb0d5e2c3809af1b4dc9ed311d67d6d6541ace2519b36434797d2f20c14cb5",
+        "libbrotlicommon.so.1": "98826693f4a8c563890f89ed04ab255d871948e07eabf314d10f79c895e0f03c",
+        "libbrotlidec.so.1": "380ec042c35705a2dbfcb3e0ed392ce7e1262d62b7e626252cd8bce4adad43f2",
+        "libbrotlienc.so.1": "036fd3cac00bc8a28de8b9e01380a8872e034203b81222ee3c4f92510593805f",
+        "libc.so.6": "79e49ff45c40ad03f95b220a70eb80acf61f04b230711f8a94cec2db0dfe7b13",
+        "libcom_err.so.2": "67ed8a11c44542ffdbaa04b3521f48729afddf936568632b6aa9d04c595316cd",
+        "libcrypto.so.4": "18054ceab01fb11f262db5581812fb05869343b1ef7725e101960fd15d145c6f",
+        "libgssapi_krb5.so.2": "2ed8479f7a3dc219b9d362e5e2a40b54578a1272809e74e1cc1941dfcbe1b82e",
+        "libk5crypto.so.3": "05e43f1ab830827afe46effb2c994436238a5dfc2935599f5eb609168c5083a2",
+        "libkeyutils.so.1": "a82e692581b6215475c03538fa4b25681b5c71e8554c67afa7e34074b968b0d7",
+        "libkrb5.so.3": "c568bc0f0b96ec094a910475a8230d10a8b0bab3f2a50c3a0b9975ff8688ed0b",
+        "libkrb5support.so.0": "85c806c05f4b5784f59cbc5977e26ebf5bf3b0ef89c1f3c1b95762b427f8ed79",
+        "liblber.so.2": "e84e5d220048d1762dd8ec09ef4c9c25236fee97be1e811cdbfb724c25ca8569",
+        "libldap.so.2": "473742e8ae833e8b22de6487f4253eb6c98b55378b5b4f12f5f402da7d1a5eb0",
+        "libm.so.6": "c4ffbff821afaa0fdf871390db8b4e7dfed32a3f35b4fb5f66855009476971e8",
+        "libpq.so.5": "382014fb5eb3421e7f4a4d975c680329559e62472008bd2d2d522fc85b049553",
+        "libresolv.so.2": "24d28958e4747427be51efe2b9e72724f09cfa032727efe1d8d3387ed30b80e7",
+        "libsasl2.so.3": "8c30e2d448c34ce5bc0bb46e870a6ff5692e87d71a5ff4a6b6c322e4412c70dd",
+        "libssl.so.4": "1d067af69a8575cc12651cffc46c722cfe785fb121367f9645a794e5daf0a6c3",
+        "libz.so.1": "c2c5f54b3ec754b47e843ca661ada7448d73a33d7fa241f342550f1ed87c7f82",
+        "libzstd.so.1": "a93dbe27817aef15efc5c75599234174a77b1897b1ecd60500cd5f205c54232e"
+      }
+    },
+    "go": {
+      "executable_bytes": 10920096,
+      "image_bytes": 10920157,
+      "files": {
+        "Dockerfile": "04bfed00d3c1226a2e9f97d2e6d68d69ddd3360a0096f9cb43feb8e27af5744f",
+        "app": "534b892fee37dfb9c317460133c5a5057ec9750cc52e8c93299815d9390920b4"
+      }
+    }
+  },
+  "platform": "Linux-7.3.8-arch1-1-x86_64-with-glibc2.44",
+  "go": "go version go1.27.5-X:nodwarf5 linux/amd64",
+  "tinox": "tinox 2.9.11",
+  "revision": "d7c4d82bd08c7ebb3b923fbb51a3d8b0793fc6d2",
+  "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+  "pilot": false,
+  "python": "3.14.10",
+  "deadline": "250 ms maximum queue delay, then 250 ms network timeout",
+  "source_sha256": {
+    "dependencies.lock": "3561eb1a43009ac3d81235197adca9bb6d552de99089fc70af11b0989521e69e",
+    "go/go.mod": "87a66a2464bbaf8e90d72572a7aa65e1f4deacd84decfdc9896178a85d0034ef",
+    "go/go.sum": "10f85f016b4bb4919ddc6453cc8c09962bc186a29d39ed064332a23ed5a58115",
+    "go/load/main.go": "19c869d3061c8595fe13a605742de49363a3e60c64b4dbea9946523a69c1688c",
+    "go/load/main_test.go": "54ed0e1691ad2055fddee1840ed9339033805af66fefdc6ecd23ae6a00e1623e",
+    "go/main.go": "09af62be19c038f93e6f9b9b2260647a4434ba519aeaeecbac0602c84ba323d5",
+    "run.py": "d374091e92ba5bff69c03aec333c7d825122b0c29e26e04fa4a252197940b65c",
+    "tinox/src/Api.tnx": "c91734a3d34f331b471e9dbfc432d331fd576d8f78406379188504da2382b09a",
+    "tinox/src/Main.tnx": "d531db2c6a620d759f5d395898ba972278c7e223273793456814b5af3845508f",
+    "tinox/src/Payload.tnx": "faee8fc6e8b32b2e52bee4c6ab8cb5a175b1144499c6b8e53ab5e7495062c90b",
+    "tinox/src/Store.tnx": "61866c4aa45d1b38e983b5fb3862632c9529723e3e3579e112b24e511c56ab3b",
+    "tinox/tinox.toml": "e595396fe09c6fa591fd3aa003d95e8f925c3e43a56f84c6e16b054f3aee111c"
+  },
+  "load_sha256": "9f0969153fc8f90a9a252c6531e9c57b21243fb873a33af8639eb5f76e106886",
+  "docker": "29.10.2",
+  "postgres": "postgres@sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa",
+  "app_limits": [
+    "--cpuset-cpus=2,3",
+    "--cpus=2",
+    "--memory=256m",
+    "--memory-swap=256m"
+  ],
+  "db_limits": [
+    "--cpuset-cpus=4,5",
+    "--cpus=2",
+    "--memory=512m",
+    "--memory-swap=512m"
+  ],
+  "contracts": {
+    "tinox": "passed",
+    "go": "passed"
+  },
+  "database": "17.5\non\non"
+}

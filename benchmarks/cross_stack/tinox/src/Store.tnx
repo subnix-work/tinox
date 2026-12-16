@@ -1,0 +1,13 @@
+import tinox.core.db
+
+@ApplicationComponent
+class Store {
+    @Transactional
+    fn run(sql: String, id: Int64) -> String {
+        const rows: List<Map<String, String>> = DB::raw(sql, [id.toString()])
+        for row in rows {
+            return row.get("value")
+        }
+        return ""
+    }
+}
