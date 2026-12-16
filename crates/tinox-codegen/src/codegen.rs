@@ -11203,7 +11203,8 @@ tr_done_{idx}:"#).unwrap();
                             let float_ty = if lt == "double" || rt == "double" { "double" } else { lt.as_str() };
                             let lf = if lt != "double" && lt != "float" { let c = self.temp(); writeln!(&mut self.ir, "{} = bitcast {} {} to double", c, lt, l).unwrap(); c } else { l.clone() };
                             let rf = if rt != "double" && rt != "float" { let c = self.temp(); writeln!(&mut self.ir, "{} = bitcast {} {} to double", c, rt, r).unwrap(); c } else { r.clone() };
-                            writeln!(&mut self.ir, "{} = fcmp one {} {}, {}", result, float_ty, lf, rf).unwrap()
+                            // Complement ordered equality even when either operand is NaN.
+                            writeln!(&mut self.ir, "{} = fcmp une {} {}, {}", result, float_ty, lf, rf).unwrap()
                         } else if lt == "i8*" || rt == "i8*" {
                             let l_str = if lt == "i8*" { l.clone() } else { let c = self.temp(); writeln!(&mut self.ir, "{} = inttoptr i64 {} to i8*", c, l).unwrap(); c };
                             let r_str = if rt == "i8*" { r.clone() } else { let c = self.temp(); writeln!(&mut self.ir, "{} = inttoptr i64 {} to i8*", c, r).unwrap(); c };

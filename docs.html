@@ -1313,6 +1313,11 @@ class Api {
       </tbody>
     </table>
 
+    <p>Bei <code>Float32</code> und <code>Float64</code> liefert <code>a != b</code>
+      dasselbe Ergebnis wie <code>!(a == b)</code>. Ist einer der Werte NaN,
+      ergibt nur <code>!=</code> den Wert <code>true</code>, auch beim Vergleich
+      von NaN mit sich selbst. Positive und negative Null sind gleich.</p>
+
     <p><code>s.chars()</code> liefert <code>List&lt;String&gt;</code> mit einem
       Unicode-Skalarwert pro Element. Mit <code>for ch in s.chars()</code> lassen
       sich vollständige UTF-8-Zeichen verarbeiten. Kombinierende Zeichen und

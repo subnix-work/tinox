@@ -1,0 +1,43 @@
+// #759: != must complement == even when either operand is NaN.
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+
+class Main
+{
+    fnc check32(zero: Float32, one: Float32)
+    {
+        const nan = zero / zero
+        const inf = one / zero
+        println(!(nan == nan) && nan != nan)
+        println(nan != one && one != nan && !(nan == one) && !(one == nan))
+        println(inf == inf && !(inf != inf) && inf != -inf)
+        println(zero == -zero && !(zero != -zero))
+        println(one != zero && !(one == zero) && one == one && !(one != one))
+    }
+
+    fnc check64(zero: Float64, one: Float64)
+    {
+        const nan = zero / zero
+        const inf = one / zero
+        println(!(nan == nan) && nan != nan)
+        println(nan != one && one != nan && !(nan == one) && !(one == nan))
+        println(inf == inf && !(inf != inf) && inf != -inf)
+        println(zero == -zero && !(zero != -zero))
+        println(one != zero && !(one == zero) && one == one && !(one != one))
+    }
+
+    fnc main() -> Int32
+    {
+        Main::check32(0.0, 1.0)
+        Main::check64(0.0, 1.0)
+        return 0
+    }
+}
