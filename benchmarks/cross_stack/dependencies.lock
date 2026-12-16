@@ -1,0 +1,16 @@
+dependencies:
+- group: tinox.core
+  artifactId: db
+  version: 1.2.14
+  url: https://central.tinox-lang.de/api/v1/tinox.core/db/1.2.14
+  sha256: bdacf2de38225b330963a2b374824dbd3a2eb9cb66c0b7a3dd92a262aeecfea8
+- group: tinox.core
+  artifactId: http_server
+  version: 1.2.15
+  url: https://central.tinox-lang.de/api/v1/tinox.core/http_server/1.2.15
+  sha256: 433abb45ac24bdf36e92b130e0020db65bbd9251b8ae41bebc1e9adf51a26c68
+- group: tinox.core
+  artifactId: json
+  version: 1.1.13
+  url: https://central.tinox-lang.de/api/v1/tinox.core/json/1.1.13
+  sha256: 09247778bd92fc5ce24d77c446211155a5cceac347dbf34f50c1504820446d53

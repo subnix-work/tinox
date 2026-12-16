@@ -1,0 +1,6 @@
+import tinox.core.json
+
+@JsonSerializable
+class Payload {
+    var value: Int64
+}

@@ -1,0 +1,71 @@
+import tinox.core.http_server
+import tinox.core.json
+import Payload
+import Store
+
+@ApplicationComponent
+class Api {
+    @Inject private var store: Store
+
+    @POST
+    @Path("/validate")
+    @Consumes("application/json")
+    @Produces("application/json")
+    fn validate(@PostParam input: Payload, @HttpContext ctx: HttpContext) -> HttpContext {
+        if (input.value < 1 || input.value > 1000) {
+            ctx.response.status(422).json("{}")
+        } else {
+            ctx.response.json(Json::serialize(input))
+        }
+        return ctx
+    }
+
+    fn result(ctx: HttpContext, sql: String, id: Int64, create: Bool) -> HttpContext {
+        const value = this.store.run(sql, id)
+        if (value == "") {
+            if (create) {
+                ctx.response.status(409).json("{}")
+            } else {
+                ctx.response.status(404).json("{}")
+            }
+        } else {
+            if (create) {
+                ctx.response.status(201)
+            }
+            ctx.response.json("{\"value\":" + value + "}")
+        }
+        return ctx
+    }
+
+    @POST
+    @Path("/items/:id")
+    @Blocking(8, 1000)
+    @Produces("application/json")
+    fn create(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext {
+        return this.result(ctx, "INSERT INTO items VALUES ($1,1) ON CONFLICT DO NOTHING RETURNING value", id, true)
+    }
+
+    @GET
+    @Path("/items/:id")
+    @Blocking(8, 1000)
+    @Produces("application/json")
+    fn read(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext {
+        return this.result(ctx, "SELECT value FROM items WHERE id=$1", id, false)
+    }
+
+    @PUT
+    @Path("/items/:id")
+    @Blocking(8, 1000)
+    @Produces("application/json")
+    fn update(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext {
+        return this.result(ctx, "UPDATE items SET value=value+1 WHERE id=$1 RETURNING value", id, false)
+    }
+
+    @DELETE
+    @Path("/items/:id")
+    @Blocking(8, 1000)
+    @Produces("application/json")
+    fn remove(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext {
+        return this.result(ctx, "DELETE FROM items WHERE id=$1 RETURNING value", id, false)
+    }
+}
