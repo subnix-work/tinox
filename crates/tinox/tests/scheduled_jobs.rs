@@ -4,7 +4,8 @@
 //! failing job is reported without stopping anything, a job whose schedule never matches stays quiet,
 //! and the process stops on SIGTERM.
 
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const JOBS: &str = r#"import tinox.core.cron
@@ -32,6 +33,75 @@ class Jobs
 }
 "#;
 
+const FAILURE: &str = "scheduled job Jobs.failing failed: boom";
+
+struct JobProcess {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl JobProcess {
+    fn start(dir: PathBuf) -> Self {
+        let child = Command::new(dir.join("app"))
+            .current_dir(&dir)
+            .stdout(Stdio::from(std::fs::File::create(dir.join("out.txt")).unwrap()))
+            .stderr(Stdio::from(std::fs::File::create(dir.join("err.txt")).unwrap()))
+            .spawn()
+            .unwrap();
+        Self { child, dir }
+    }
+
+    fn logs(&self) -> (String, String) {
+        let read = |file| std::fs::read_to_string(self.dir.join(file)).unwrap();
+        (read("out.txt"), read("err.txt"))
+    }
+
+    fn stop(&mut self, timeout: Duration) -> ExitStatus {
+        let deadline = Instant::now() + timeout;
+        let (out, err) = self.logs();
+        assert!(self.child.try_wait().unwrap().is_none(), "process exited early\nstdout: {out}\nstderr: {err}");
+        let rc = unsafe { libc_kill(self.child.id() as i32, 15) };
+        assert_eq!(rc, 0, "SIGTERM failed\nstdout: {out}\nstderr: {err}");
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let (out, err) = self.logs();
+                panic!("process did not stop on SIGTERM\nstdout: {out}\nstderr: {err}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for JobProcess {
+    fn drop(&mut self) {
+        // Also reap the child when an assertion unwinds or graceful shutdown times out.
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn observed_both_jobs(out: &str, err: &str) -> bool {
+    out.ends_with('\n')
+        && out.lines().filter(|line| line.starts_with("JOB ok ")).count() >= 2
+        && err.matches(FAILURE).count() >= 2
+}
+
+#[test]
+fn neither_stream_alone_completes_the_observation() {
+    let successes = "JOB ok 10\nJOB ok 11\n";
+    let failures = format!("{FAILURE}\n{FAILURE}\n");
+    assert!(!observed_both_jobs(successes, FAILURE));
+    assert!(!observed_both_jobs("JOB ok 10\n", &failures));
+    assert!(!observed_both_jobs("JOB ok 10\nJOB ok 1", &failures));
+    assert!(observed_both_jobs(successes, &failures));
+}
+
 #[test]
 fn jobs_fire_once_per_minute_report_failures_and_stop_with_the_process() {
     let dir = std::env::temp_dir().join(format!("tinox-scheduled-{}", std::process::id()));
@@ -42,43 +112,25 @@ fn jobs_fire_once_per_minute_report_failures_and_stop_with_the_process() {
     let build = Command::new(env!("CARGO_BIN_EXE_tinox")).args(["build", "Main.tnx", "-o", "app"]).current_dir(&dir).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
 
-    let mut child = Command::new(dir.join("app"))
-        .current_dir(&dir)
-        .stdout(Stdio::from(std::fs::File::create(dir.join("out.txt")).unwrap()))
-        .stderr(Stdio::from(std::fs::File::create(dir.join("err.txt")).unwrap()))
-        .spawn()
-        .unwrap();
-    // Wait for two consecutive minute boundaries (at most ~2 minutes).
-    let started = Instant::now();
-    loop {
-        let out = std::fs::read_to_string(dir.join("out.txt")).unwrap_or_default();
-        if out.matches("JOB ok").count() >= 2 || started.elapsed() > Duration::from_secs(150) {
-            break;
+    let mut process = JobProcess::start(dir);
+    // Each job runs on its own thread. Either stream may lag at a minute boundary.
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let (out, err) = loop {
+        let (out, err) = process.logs();
+        if observed_both_jobs(&out, &err) {
+            break (out, err);
         }
-        assert!(child.try_wait().unwrap().is_none(), "the process exited early");
+        assert!(process.child.try_wait().unwrap().is_none(), "process exited early\nstdout: {out}\nstderr: {err}");
+        assert!(Instant::now() < deadline, "timed out waiting for both jobs\nstdout: {out}\nstderr: {err}");
         std::thread::sleep(Duration::from_millis(500));
-    }
-    let out = std::fs::read_to_string(dir.join("out.txt")).unwrap();
-    let err = std::fs::read_to_string(dir.join("err.txt")).unwrap();
-    let minutes: Vec<&str> = out.lines().filter(|l| l.starts_with("JOB ok")).collect();
-    assert!(minutes.len() >= 2, "expected two runs, got {minutes:?}");
-    let mut sorted = minutes.clone();
-    sorted.dedup();
-    assert_eq!(sorted, minutes, "a minute ran twice: {minutes:?}");
-    let first: u64 = minutes[0].rsplit(' ').next().unwrap().parse().unwrap();
-    let second: u64 = minutes[1].rsplit(' ').next().unwrap().parse().unwrap();
-    assert_eq!(second, first + 1, "runs must be on consecutive minute boundaries");
-    assert!(!out.contains("newyear"), "a schedule that does not match must not run");
-    assert!(err.matches("scheduled job Jobs.failing failed: boom").count() >= 2, "{err}");
-    assert!(child.try_wait().unwrap().is_none(), "a failing job must not stop the process");
-
-    unsafe { libc_kill(child.id() as i32, 15) };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "the process did not stop on SIGTERM");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
+    };
+    let logs = format!("stdout: {out}\nstderr: {err}");
+    let minutes: Vec<u64> = out.lines().filter_map(|line| line.strip_prefix("JOB ok "))
+        .map(|minute| minute.parse().unwrap_or_else(|_| panic!("invalid minute\n{logs}"))).collect();
+    assert!(minutes.len() >= 2, "expected two runs\n{logs}");
+    assert!(minutes.windows(2).all(|pair| pair[1] == pair[0] + 1), "expected consecutive, distinct minutes\n{logs}");
+    assert!(!out.contains("newyear"), "a schedule that does not match must not run\n{logs}");
+    process.stop(Duration::from_secs(5));
 }
 
 /// A managed `@Service` with a `@Scheduled` runner must become ready (issue #675): before the fix the
@@ -101,30 +153,14 @@ fn scheduled_runner_reports_readiness_to_a_managed_service() {
     let build = Command::new(env!("CARGO_BIN_EXE_tinox")).args(["build", "Main.tnx", "-o", "app"]).current_dir(&dir).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
 
-    let mut child = Command::new(dir.join("app"))
-        .current_dir(&dir)
-        .stdout(Stdio::from(std::fs::File::create(dir.join("out.txt")).unwrap()))
-        .stderr(Stdio::from(std::fs::File::create(dir.join("err.txt")).unwrap()))
-        .spawn()
-        .unwrap();
+    let mut process = JobProcess::start(dir);
     // Past the 5 s startup deadline the service must still be running.
     std::thread::sleep(Duration::from_secs(7));
-    assert!(child.try_wait().unwrap().is_none(), "service died: {}", std::fs::read_to_string(dir.join("err.txt")).unwrap());
-    unsafe { libc_kill(child.id() as i32, 15) };
-    let deadline = Instant::now() + Duration::from_secs(6);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "the service did not stop on SIGTERM");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let out = std::fs::read_to_string(dir.join("out.txt")).unwrap();
-    let err = std::fs::read_to_string(dir.join("err.txt")).unwrap();
-    assert!(out.contains("READY"), "{out}");
-    assert!(status.success(), "graceful stop expected, got {status:?}: {err}");
-    assert!(!err.contains("deadline exceeded"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let status = process.stop(Duration::from_secs(6));
+    let (out, err) = process.logs();
+    assert!(out.contains("READY"), "stdout: {out}\nstderr: {err}");
+    assert!(status.success(), "graceful stop expected, got {status:?}\nstdout: {out}\nstderr: {err}");
+    assert!(!err.contains("deadline exceeded"), "stdout: {out}\nstderr: {err}");
 }
 
 extern "C" {
