@@ -131,13 +131,14 @@ struct Graph {
     annotations: AnnotationProcessor,
 }
 
-fn default_entry(base: &Path) -> Option<PathBuf> {
-    let root = pm::find_project_root_from(base)?;
-    let manifest = build_cache::read_to_string(root.join("tinox.toml")).ok()?;
-    entry_candidates(&manifest)
+fn default_entry(base: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(root) = pm::find_project_root_from(base) else { return Ok(None) };
+    let path = root.join("tinox.toml");
+    let manifest = build_cache::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(entry_candidates(&manifest).map_err(|e| format!("{}: {e}", path.display()))?
         .into_iter()
         .map(|entry| root.join(entry))
-        .find(|path| path.is_file())
+        .find(|path| path.is_file()))
 }
 
 fn import_path(path: &Path, base: &Path, dependencies: &[PathBuf]) -> String {
@@ -301,11 +302,10 @@ fn describe(options: &Options) -> Result<Description, DescribeError> {
     let annotation_name = options.query.strip_prefix('@');
     let query = annotation_name.unwrap_or(&options.query);
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
-    let entry = options
-        .file
-        .as_ref()
-        .map(PathBuf::from)
-        .or_else(|| default_entry(&cwd));
+    let entry = match &options.file {
+        Some(file) => Some(PathBuf::from(file)),
+        None => default_entry(&cwd)?,
+    };
     let base = entry
         .as_ref()
         .and_then(|file| file.parent())
