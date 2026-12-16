@@ -12,7 +12,10 @@ propagates (after `finally`). `throw "text"` and `catch (e: String)` remain vali
 clause catches everything, typed errors included, as their `"CODE: message"` text).
 Stage 3 is the `@Throws` checker (`crates/tinox-typecheck/src/throws.rs`), enabled per project with
 `[language] checked_exceptions = "warn"` (or `true`; violations are warnings) or `"error"` (the build
-fails). It checks, for the project's own sources, that every `@Error` class a call or `throw` can raise
+fails). Omit the key or use `"off"` or `false` to disable the checker. Quoted booleans are also
+accepted for compatibility. Both kinds of TOML string quotes and trailing comments are supported.
+Invalid values fail manifest loading with a key and source location, including during `tinox install`.
+The checker verifies, for the project's own sources, that every `@Error` class a call or `throw` can raise
 is caught by an enclosing `catch` (a clause for the class, a superclass, or `String`) or listed in the
 caller's `@Throws` (a superclass counts); that lambdas inherit nothing; that an override (`extends` or
 `implements`, interface methods may carry `@Throws`) lists no error the overridden method does not
