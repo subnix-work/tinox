@@ -635,8 +635,8 @@ pub fn write_manifest(root: &Path, manifest: &TinoxManifest) -> Result<(), Strin
     if !saw_package_header {
         if let Some(pkg) = &manifest.package {
             content.push_str(&format!(
-                "[package]\ncompiler = \"2.9.11\"\nname = \"{}\"\nversion = \"{}\"\ndescription = \"{}\"\ncompiler = \"{}\"\n",
-                pkg.name, pkg.version, pkg.description, pkg.compiler.as_deref().unwrap_or(COMPILER_VERSION)
+                "[package]\ncompiler = \"{}\"\nname = \"{}\"\nversion = \"{}\"\ndescription = \"{}\"\n",
+                pkg.compiler.as_deref().unwrap_or(COMPILER_VERSION), pkg.name, pkg.version, pkg.description
             ));
         }
     }
@@ -2466,6 +2466,9 @@ mod tests {
             overrides: Vec::new(),
         };
         write_manifest(&dir, &manifest).unwrap();
+        let written = fs::read_to_string(dir.join("tinox.toml")).unwrap();
+        let compiler_keys: Vec<_> = written.lines().filter(|line| line.starts_with("compiler =")).collect();
+        assert_eq!(compiler_keys, [format!("compiler = \"{COMPILER_VERSION}\"")]);
 
         manifest.dependencies.retain(|d| d.artifact_id != "mylib");
         manifest.dependencies.push(dep("com.example", "mylib", "2.0.0"));
