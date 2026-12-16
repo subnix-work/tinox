@@ -255,3 +255,105 @@ python3 benchmarks/local_gc/compare.py target/release/tinox /tmp/serializer-swee
   --baseline-runtime /path/to/d9cd6ef3/runtime/runtime.c \
   --larger-live-set --shuffle-live-set --service-requests 6000
 ```
+
+## Acceptance rerun on Tinox 2.9.11 (#712)
+
+The initial opt-in prototype landed in `69e8df1b`. The project subsequently
+changed the supported native default in `0cdeee84` and extended coverage in
+`f266792d`. This verification retains the current selector and the Boehm
+fallback. It changes no collector implementation.
+
+[Raw trials](acceptance-2.9.11.json.gz) at `654eecf6` include all 24 processes,
+the compiler and runtime hashes, resolved service lock, core IDs, CPU, kernel,
+limits, pause output and all 48,000 timed HTTP responses' latencies.
+Four trials per workload and collector reverse execution order every trial.
+Both use CPU IDs 0 and 1 and a 1 GiB address-space cap per process. Each
+service has two HTTP workers and two clients. The Python load driver is
+outside this cap. It validates every field of each 200-item report, including
+30 warmups per process. The service benchmark is closed-loop. Client decoding
+affects throughput and is excluded from request latency. The p99 uses the
+nearest rank within each process. CPU is process time from procfs, RSS is
+the process high-water mark. Pause values are medians of four per-process
+means over ten forced collections. They do not measure worst-case pauses.
+Ordered trials check list length. Shuffled trials also check every string.
+
+| Process median | Boehm | Tinox |
+|---|---:|---:|
+| 10k ordered strings, µs | 122.5 | 37.0 |
+| 50k ordered strings, µs | 230.0 | 75.0 |
+| 500k ordered strings, µs | 1,398.5 | 2,131.5 |
+| 10k shuffled strings, µs | 140.5 | 64.0 |
+| 50k shuffled strings, µs | 325.0 | 177.0 |
+| 500k shuffled strings, µs | 2,341.0 | 2,398.0 |
+| Validated responses/s | 6,040 | 6,775 |
+| HTTP p99, ms | 0.502 | 0.442 |
+| Service CPU seconds per 6,000 requests | 0.435 | 0.250 |
+| Peak service RSS, KiB | 9,922 | 9,774 |
+
+All measured attempts completed without a correctness difference. A fresh
+run writes an incomplete record first. On an installation, build or trial
+exception the harness retains prior samples and the failing stage, exception
+and available workload, collector and trial identifiers, then exits with
+an error. A synthetic incorrect report tests this separately. Preserve the
+failed file before repeating with a different output path.
+
+### Root and compatibility evidence
+
+* The telemetry fixture produced all four expected true checks for both
+  collectors. Only the Boehm executable linked libgc. The native Tinox-only
+  [root probe](../../tests/support/local_gc/roots.c) exercises interior
+  TLS roots during blocking I/O and checks reclaimed cycle bytes. The local
+  suite also checks rebuilding the same output, cross-collector checksums,
+  live objects under parallel marking and large allocations.
+* [The shared thread-exit fixture](../../tests/support/gc_thread_exit/Main.tnx)
+  synchronizes 32 workers before forcing collection. A closure retains a
+  list on each worker. The main thread collects again after joining the
+  batch and validates all returned strings. Eight batches per process,
+  20 fresh processes per collector on the same two CPUs, passed. This
+  exercises the lifetime pattern in #290. The original zox extraction
+  workload was not rerun and this test has not been shown to fail on the
+  historical broken implementation.
+* Both selectors passed the native foreign-thread test (five runs each)
+  and the allocation-heavy HTTP regression for #140 without a port skip.
+  That regression requires at least 290 of 300 successful requests and
+  verifies a final response. Its fixture uses port 8080. The independent
+  benchmark above requires every response. The duplicated package key in
+  the existing foreign-thread test manifest is tracked separately in #843.
+
+### Reproduce
+
+From the repository root with the normal Linux/glibc toolchain, Boehm,
+util-linux, curl, a free port 8080 and the service dependencies available:
+
+```bash
+set -eu
+out=$(mktemp -d)
+cargo build --profile ci --bin tinox
+cargo test --profile ci -p tinox --test local_gc
+for gc in boehm tinox; do
+  TINOX_GC=$gc cargo test --profile ci -p tinox --test foreign_threads --test http_server_gc_stress_curl -- --nocapture
+  TINOX_GC=$gc target/ci/tinox build --release tests/e2e/gc_telemetry/Main.tnx -o "$out/telemetry-$gc"
+  ldd "$out/telemetry-$gc"
+  "$out/telemetry-$gc"
+  TINOX_GC=$gc target/ci/tinox build --release tests/support/gc_thread_exit/Main.tnx -o "$out/exit-$gc"
+done
+for i in {1..20}; do
+  for gc in boehm tinox; do
+    timeout 30 taskset -c 0,1 "$out/exit-$gc"
+  done
+done
+python3 benchmarks/local_gc/compare.py target/ci/tinox "$out/acceptance.json.gz" \
+  --larger-live-set --shuffle-live-set --service-requests 6000
+```
+
+Check for an explicit SKIP if port 8080 is occupied. Substitute the first
+two allowed CPU IDs for 0,1 on hosts with a restricted CPU set.
+
+**Decision.** Keep the current supported subset and retain an explicit
+Boehm option. The service workload and smaller heaps favor the existing
+Tinox path. At 500k ordered strings Tinox takes about 52% longer per
+collection. Recheck large heaps before choosing it for a pause-sensitive
+application. This single x86-64 host does not establish ARM64 performance,
+production tail bounds, or support for any additional ABI. The compilers
+also select different JSON builders (see [#709](../allocation_elimination/README.md)),
+so the service delta measures the complete runtime configuration.
