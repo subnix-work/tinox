@@ -6,6 +6,7 @@ Docker, drives the same C harness as check-observability.py through 23 request/t
 chains, and rebuilds the span graph from what the Collector itself decoded and printed. Exits 0 with
 a SKIP line when Docker is unavailable.
 """
+from collections import Counter
 import http.client
 import importlib.util
 import os
@@ -50,6 +51,28 @@ def parse_spans(log):
         spans.append({"trace": field("Trace ID"), "parent": field("Parent ID") or "", "id": field("ID"),
                       "name": field("Name"), "kind": field("Kind")})
     return spans
+
+
+def decoded_graph(container, expected):
+    """Wait for complete debug records and require the exact graph inventory (#725)."""
+    for _ in range(40):
+        logs = subprocess.run(["docker", "logs", container], check=True, capture_output=True, text=True)
+        spans = parse_spans(logs.stderr)
+        if "task" not in expected:
+            # Connection workers are outside the consumer message graph.
+            spans = [s for s in spans if s["name"] != "task"]
+        complete = all(s["trace"] and s["name"] and s["kind"] and s["id"] for s in spans)
+        if complete and len(spans) >= sum(expected.values()):
+            break
+        time.sleep(0.5)
+    counts = Counter(s["name"] for s in spans)
+    assert complete and counts == expected, (
+        f"collector decoded {len(spans)} spans, expected {sum(expected.values())}, "
+        f"complete={complete}, actual={dict(counts)}, expected={expected}"
+    )
+    by_id = {s["id"]: s for s in spans}
+    assert len(by_id) == len(spans), f"duplicate span ids in {dict(counts)}"
+    return spans, by_id
 
 
 def main():
@@ -100,15 +123,8 @@ def main():
                 process.wait(timeout=10)
                 assert process.returncode == 0, process.stderr.read()
                 outgoing = [h["traceparent"] for h in dependency.received]
-            spans = []
-            for _ in range(40):
-                spans = parse_spans(subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr)
-                if len(spans) >= 23 * 3:
-                    break
-                time.sleep(0.5)
-            assert len(spans) == 23 * 3, f"collector decoded {len(spans)} spans, expected {23 * 3}"
-            by_id = {s["id"]: s for s in spans}
-            assert len(by_id) == len(spans), "duplicate span ids"
+            assert len(outgoing) == 23
+            spans, by_id = decoded_graph(name, {"http.server": 23, "task": 23, "http.client": 23})
             for header in outgoing:
                 call = by_id[header[36:52]]
                 task = by_id[call["parent"]]

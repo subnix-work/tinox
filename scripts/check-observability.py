@@ -39,7 +39,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.server.received.append(record)
         if self.server.stall:
             time.sleep(0.6)
-        self.send_response(200)
+        if self.server.reply is None:
+            self.close_connection = True
+            return
+        self.send_response(self.server.reply)
         self.send_header("Content-Length", "2")
         self.end_headers()
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
@@ -47,9 +50,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def peer(stall=False):
+def peer(stall=False, reply=200):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
-    server.received, server.stall = [], stall
+    server.received, server.stall, server.reply = [], stall, reply
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -73,6 +76,25 @@ def run_checks(binary, workdir):
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode == 0 if success else result.returncode != 0, result.stderr
         return result
+
+    # #725: count both attempts and complete requests at an independent peer.
+    for fault, reply, attempts, success, deliveries in (
+        ("none", 200, 1, 1, 1),
+        ("refuse-once", 200, 2, 1, 1),
+        ("send-once", 200, 2, 1, 1),
+        ("refuse-all", 200, 2, 0, 0),
+        ("none", 503, 1, 0, 1),
+        ("none", None, 1, 0, 1),  # accepted, acknowledgement lost
+    ):
+        with peer(reply=reply) as collector:
+            env = {**base, "TINOX_TELEMETRY_ENDPOINT": endpoint(collector) + "/v1/traces"}
+            line = run("export", fault, env=env).stdout.strip()
+            prefix = f"attempts={attempts} success={success} span="
+            assert line.startswith(prefix), (fault, reply, line)
+            assert len(collector.received) == deliveries, (fault, reply, len(collector.received))
+            if deliveries:
+                spans = collector.received[0]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                assert [span["spanId"] for span in spans] == [line[len(prefix):]]
 
     output = run("contexts").stdout.splitlines()
     records = [json.loads(line) for line in output if line.startswith("{")]
@@ -198,6 +220,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tinox-observability-") as workdir:
         binary = Path(workdir) / "observability"
         subprocess.run([os.environ.get("CC", "cc"), "-O2", "-Wall", "-Wextra",
+                        "-DTINOX_TEST_EXPORT", "-Wl,--wrap=connect", "-Wl,--wrap=send",
                         str(ROOT / "tests/support/observability.c"), "-o", str(binary),
                         "-pthread", "-lm", "-lz", "-lutil"], check=True)
         run_checks(binary, workdir)

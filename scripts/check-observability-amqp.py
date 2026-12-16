@@ -163,15 +163,9 @@ def main():
                 while len(dependency.received) < COUNT * 2 and time.time() < deadline:
                     time.sleep(0.2)
                 assert len(dependency.received) == COUNT * 2, f"handlers ran {len(dependency.received)} times, expected {COUNT * 2}"
-                spans = []
-                for _ in range(40):
-                    spans = [s for s in col.parse_spans(subprocess.run(["docker", "logs", collector], capture_output=True, text=True).stderr)
-                             if s["name"] != "task"]
-                    if len(spans) >= COUNT * 4:
-                        break
-                    time.sleep(0.5)
-                assert len(spans) == COUNT * 4, f"collector decoded {len(spans)} message-graph spans, expected {COUNT * 4}"
-                by_id = {s["id"]: s for s in spans}
+                spans, by_id = col.decoded_graph(collector, {
+                    "amqp10.consume": COUNT, "amqp091.consume": COUNT, "http.client": COUNT * 2,
+                })
                 for kind in ("amqp10.consume", "amqp091.consume"):
                     mine = [s for s in spans if s["name"] == kind]
                     assert len(mine) == COUNT and all(s["kind"] == "Consumer" and not s["parent"] for s in mine), (kind, mine)
