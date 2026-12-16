@@ -1,0 +1,43 @@
+// Exercise a batch larger than the usual pthread stack cache (#290, #712).
+import tinox.core.debug
+
+class Main
+{
+    fnc capture(id: Int64) -> fnc(Int64) -> String
+    {
+        var entries: List<String> = []
+        for i in 0..64 { entries.push(id.toString() + "-" + i.toString()) }
+        return fn(index: Int64) { return entries[index] }
+    }
+
+    fnc worker(id: Int64, ready: Int64, release: Int64) -> String
+    {
+        const lookup = Main::capture(id)
+        send ready -> 1
+        recv release
+        return lookup(63)
+    }
+
+    fnc main() -> Int32
+    {
+        const ready = channel
+        const release = channel
+        for batch in 0..8 {
+            var tasks: List<Task<String>> = []
+            for n in 0..32 {
+                tasks.push(spawn Main::worker(batch * 32 + n, ready, release))
+            }
+            for n in 0..32 { recv ready }
+            Debug::gcCollect()
+            for n in 0..32 { send release -> 1 }
+            var results: List<String> = []
+            for task in tasks { results.push(await task) }
+            Debug::gcCollect()
+            for n in 0..32 {
+                if (results[n] != (batch * 32 + n).toString() + "-63") { return 1 }
+            }
+        }
+        println("256 worker results OK")
+        return 0
+    }
+}

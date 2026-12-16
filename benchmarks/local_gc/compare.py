@@ -1,6 +1,7 @@
 """Measure the existing service controller and GC pause workloads."""
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 import http.client
 import gzip
 import hashlib
@@ -31,7 +32,7 @@ def build(compiler, root, name, gc, port, baseline_runtime=None):
     if baseline_runtime:
         env["TINOX_RUNTIME_PATH"] = str(baseline_runtime)
     subprocess.run([compiler, "build", "Main.tnx", "--release", "-o", exe], cwd=root, check=True,
-                   env=env)
+                   env=env, timeout=120)
     libs = subprocess.check_output(["ldd", exe], text=True)
     if ("libgc.so" in libs) != (gc == "boehm"):
         raise ValueError(libs)
@@ -107,6 +108,25 @@ def service(binary, port, cores, requests=1000):
                 proc.kill()
 
 
+def save(output, results):
+    data = (json.dumps(results, indent=2) + "\n").encode()
+    if output.suffix == ".gz":
+        data = gzip.compress(data, mtime=0)
+    output.write_bytes(data)
+
+
+@contextmanager
+def attempt(output, results, **identity):
+    """Preserve the failing stage while keeping a nonzero process exit."""
+    try:
+        yield
+    except Exception as error:
+        results["status"] = "failed"
+        results["failure"] = dict(**identity, exception=type(error).__name__, detail=str(error))
+        save(output, results)
+        raise
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("compiler", type=Path)
@@ -130,6 +150,11 @@ def main():
     sizes = [10000, 50000] + ([500000] if args.larger_live_set else [])
     results["service_requests"] = args.service_requests
     results["pause_sizes"] = sizes
+    results["status"] = "incomplete"
+    results["http_workers"] = 2
+    results["cpu"] = next((line.split(":", 1)[1].strip()
+                           for line in Path("/proc/cpuinfo").read_text().splitlines()
+                           if line.startswith("model name")), platform.machine())
     def sha(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
     results["compiler_sha256"] = sha(compiler)
@@ -137,6 +162,7 @@ def main():
     if args.baseline_compiler:
         results["baseline_compiler_sha256"] = sha(args.baseline_compiler)
         results["baseline_runtime_sha256"] = sha(args.baseline_runtime)
+    save(args.output, results)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         for name in (["pause", "pause-shuffled", "service"] if args.shuffle_live_set else ["pause", "service"]):
@@ -148,34 +174,43 @@ def main():
                 (root / "Main.tnx").write_text("\n".join(lines))
             else:
                 for p in (BENCH / "service_latency").iterdir():
-                    if p.suffix in (".tnx", ".lock", ".toml"):
+                    if p.suffix in (".tnx", ".toml"):
                         shutil.copy(p, root)
-                subprocess.run([compiler, "install"], cwd=root, check=True)
+                with attempt(args.output, results, stage="install", workload=name):
+                    subprocess.run([compiler, "install"], cwd=root, check=True, timeout=90)
+                    results["service_lock"] = (root / "tinox.lock").read_text()
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
-            binaries = {gc: build(compiler, root, name, gc, port) for gc in ("boehm", "tinox")}
+            binaries = {}
+            collectors = ["boehm", "tinox"]
             if args.baseline_compiler:
-                binaries["tinox-original"] = build(args.baseline_compiler.resolve(), root, name,
-                                                    "tinox-original", port, args.baseline_runtime.resolve())
+                collectors.append("tinox-original")
+            for gc in collectors:
+                with attempt(args.output, results, stage="build", workload=name, collector=gc):
+                    baseline = gc == "tinox-original"
+                    binaries[gc] = build(args.baseline_compiler.resolve() if baseline else compiler,
+                                         root, name, gc, port, args.baseline_runtime.resolve() if baseline else None)
+            if args.baseline_compiler:
                 orders = itertools.permutations(binaries)
             else:
                 orders = [list(binaries), list(reversed(binaries))] * 2
             for trial, order in enumerate(orders):
                 for gc in order:
-                    if name != "service":
-                        env = dict(os.environ, TINOX_GC_BENCH_ORDER="shuffled" if name == "pause-shuffled" else "ordered")
-                        output = subprocess.check_output(command(binaries[gc], cores), text=True, timeout=60, env=env)
-                        if not all(f"live_objects={n} (checked {n})" in output for n in sizes):
-                            raise ValueError(output)
-                        sample = dict(stdout=output.splitlines())
-                    else:
-                        sample = service(binaries[gc], port, cores, args.service_requests)
-                    results["runs"].append(dict(workload=name, collector=gc, trial=trial, **sample))
-                    data = (json.dumps(results, indent=2)+"\n").encode()
-                    if args.output.suffix == ".gz":
-                        data = gzip.compress(data, mtime=0)
-                    args.output.write_bytes(data)
+                    identity = dict(workload=name, collector=gc, trial=trial)
+                    with attempt(args.output, results, stage="measure", **identity):
+                        if name != "service":
+                            env = dict(os.environ, TINOX_GC_BENCH_ORDER="shuffled" if name == "pause-shuffled" else "ordered")
+                            output = subprocess.check_output(command(binaries[gc], cores), text=True, timeout=60, env=env)
+                            if not all(f"live_objects={n} (checked {n})" in output for n in sizes):
+                                raise ValueError(output)
+                            sample = dict(stdout=output.splitlines())
+                        else:
+                            sample = service(binaries[gc], port, cores, args.service_requests)
+                    results["runs"].append(dict(**identity, **sample))
+                    save(args.output, results)
+    results["status"] = "complete"
+    save(args.output, results)
 
 
 if __name__ == "__main__":

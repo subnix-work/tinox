@@ -71,9 +71,13 @@ fn rebuilding_the_same_output_switches_between_default_and_boehm() {
 /// allocating, freeing and being stopped by collections must see exactly what Boehm sees.
 /// Builds benchmarks/gc_stress/Main.tnx with both collectors: [tinox, boehm].
 fn build_stress(tag: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    build_pair(tag, "benchmarks/gc_stress/Main.tnx")
+}
+
+fn build_pair(tag: &str, fixture: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
     let dir = std::env::temp_dir().join(format!("tinox-gc-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/gc_stress/Main.tnx");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(fixture);
     let mut exes = Vec::new();
     for collector in ["tinox", "boehm"] {
         let exe = dir.join(collector);
@@ -90,6 +94,29 @@ fn build_stress(tag: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
         exes.push(exe);
     }
     (dir, exes)
+}
+
+/// #290 and #712: collect with 32 live worker stacks, then again after joining them.
+#[test]
+fn collections_across_worker_exit_preserve_captured_values() {
+    let (dir, exes) = build_pair("exit", "tests/support/gc_thread_exit/Main.tnx");
+    for exe in exes {
+        let run = Command::new("timeout")
+            .arg("30")
+            .arg(&exe)
+            .env("TINOX_MAX_TASKS", "64")
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}: {} {}",
+            exe.display(),
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, b"256 worker results OK\n");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Runs one workload; returns its `check=` value.
