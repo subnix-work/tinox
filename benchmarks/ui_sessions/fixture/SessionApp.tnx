@@ -1,0 +1,50 @@
+import tinox.core.ui
+import tinox.core.debug
+
+extern fn tinox_limits_json() -> String
+
+// The harness supplies both ports in an isolated project.
+@TinoxUIApp(0, 0)
+class SessionApp
+{
+    var away: Bool
+    var clicks: Int64
+    var samples: Int64
+    var stats: String = ""
+    var padding: String = ""
+
+    fn sample() -> Nothing
+    {
+        this.samples = this.samples + 1
+        Debug::gcCollect()
+        this.stats = this.samples.toString() + "|" + Debug::gcUsedEstimateBytes().toString() + "|" + tinox_limits_json()
+    }
+
+    fn expand() -> Nothing
+    {
+        var text = "x"
+        for i in 0..14 { text = text + text }
+        this.padding = text
+    }
+
+    @View
+    fn render() -> Component
+    {
+        const app: SessionApp = this
+        if (this.away)
+        {
+            return Component::vbox([
+                Component::link("Home", "/", fn(v: String) { app.away = false }),
+                Component::heading("Away", 1)
+            ])
+        }
+        return Component::vbox([
+            Component::link("Away", "/away", fn(v: String) { app.away = true }),
+            Component::label("count=" + this.clicks.toString() + this.padding),
+            Component::button("Increment", fn(v: String) { app.clicks = app.clicks + 1 }),
+            Component::button("Sample", fn(v: String) { app.sample() }),
+            Component::button("Expand", fn(v: String) { app.expand() }),
+            Component::label(this.stats)
+        ])
+    }
+}
