@@ -45,10 +45,55 @@ are recorded separately: package inventory does not assert universal binary or
 source compatibility. The canonical examples establish compiler compatibility
 for the syntax they actually exercise.
 
-The bilingual inventory check compares module section/navigation multisets and
-verifies anchors, including deliberate aliases such as `mod-rest-server`.
-It preserves translated prose. It does not claim that every translated sentence
-or historical example has been semantically checked.
+## Current website listings
+
+`make docs-check` checks the module inventories and anchors and runs
+`scripts/website.py` against the root pages `docs.html` (German) and
+`docs_en.html` (English). The inventory covers every displayed `<pre>`
+listing. Inline code names in tables and prose are reference terms. Put
+any new program or multi-line example in a classified listing.
+
+Each listing has a unique `data-example` and a visible localized
+`data-label`. Both pages must match `docs/website/examples.json`.
+The compiler pin also applies to the runtime summary and to both service
+manifests. When changing a version, update all of them together. The
+checks compare decoded HTML text with the trusted source before running
+any fixture.
+
+- The Hello program comes from the guide and must build, run and match stdout.
+- The intentional error in `docs/website/Main.tnx` must produce one type
+  mismatch on the documented line with the expected and actual types.
+- The complete file sets from `examples/rest_auto` and
+  `examples/service_lifecycle` are checked and built in temporary projects.
+  Version-matched local overrides of http_server and json keep this offline.
+  The documentation gate does not run listeners. Endpoint behavior and
+  lifecycle timing belong to the integration suite.
+- Fragments, diagrams, pseudocode and configuration excerpts are labeled
+  and reviewed in both languages. Their content digests detect edits. They
+  do not prove that an isolated excerpt compiles. After human review update
+  the corresponding SHA-256 of the UTF-8 decoded text with surrounding
+  whitespace stripped. Use `scripts.website.Listings` and
+  `scripts.website.digest` to obtain the exact values. The same rule covers
+  the translated runtime summaries. Review those against `docs/SPEC.md`,
+  `docs/supported-stack.md`, the target selection in `crates/tinox/src/main.rs`
+  and the collector implementation in `runtime/runtime.c`.
+
+For a predeployment check, build the compiler with `make docs-check`. Run
+the following from the repository root with the actual staged files.
+
+```sh
+python3 scripts/website.py --stage /path/to/website
+python3 scripts/website.py --stage /path/to/english-only-site --language en
+```
+
+The first command requires byte-identical copies of both pages. The
+second compares only the English staged page while still verifying both
+repository translations. Staged HTML is never executed. The public home
+page links to the English file. Deployment and the separate tutorial page
+are outside this checkout. The staging gate covers these two documentation
+files only. It cannot certify external hosting, later edits on the server
+or arbitrary prose. Package documentation under versioned directories
+is excluded from this workflow.
 
 ## Package release preparation
 

@@ -245,6 +245,7 @@ docs-check:
 	cargo build --profile ci -p tinox
 	python3 -m unittest discover -s tests -p '*_test.py'
 	python3 scripts/reference.py check --tinox target/ci/tinox
+	python3 scripts/website.py --tinox target/ci/tinox
 
 docs-stage:
 	cargo build --release -p tinox
