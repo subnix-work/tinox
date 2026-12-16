@@ -143,17 +143,7 @@ def main():
                     sock.sendall(frame(f"m{i}"))
                     assert read_frame(sock) == f"echo: m{i}"
                 sock.close()
-                spans = []
-                for _ in range(40):
-                    spans = col.parse_spans(subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr)
-                    if len([s for s in spans if s["name"] != "task"]) >= MESSAGES * 2:
-                        break
-                    time.sleep(0.5)
-                # The connection worker's own `task` span (child of the still-running listener task)
-                # is exported when the connection closes; it is not part of the message graph.
-                spans = [s for s in spans if s["name"] != "task"]
-                assert len(spans) == MESSAGES * 2, f"collector decoded {len(spans)} message-graph spans, expected {MESSAGES * 2}"
-                by_id = {s["id"]: s for s in spans}
+                spans, by_id = col.decoded_graph(name, {"ws.message": MESSAGES, "http.client": MESSAGES})
                 messages = [s for s in spans if s["name"] == "ws.message"]
                 assert len(messages) == MESSAGES and all(s["kind"] == "Consumer" and not s["parent"] for s in messages), messages
                 assert len({s["trace"] for s in messages}) == MESSAGES, "context bled between messages on the reused connection"

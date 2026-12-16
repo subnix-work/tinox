@@ -164,14 +164,24 @@ the same bounded drain; abnormal exit can lose pending spans.
 ## Resource bounds and metrics
 
 The exporter has one worker and a fixed queue of 128 value-only spans.
-Producers hold a short mutex only to copy a span; network I/O happens outside
-that mutex. A full queue drops the newest span and increments
-`tinox_telemetry_dropped_total`. Each export has a single 200ms absolute
-connect/write/status deadline, uses no DNS, and never retries. Failed
-connections, timeouts and non-200 HTTP responses increment
-`tinox_telemetry_export_failed_total`. Successful HTTP acknowledgements
-increment `tinox_telemetry_exported_total`; collector partial-success bodies
-are not interpreted. No exporter traffic creates additional spans.
+Producers hold a short mutex only to copy a span. Network I/O happens
+outside that mutex. A full queue drops the newest span and increments
+`tinox_telemetry_dropped_total`.
+
+Each attempt has a single absolute 200 ms deadline for connecting, sending
+and reading the HTTP status. The endpoint must use a numeric IPv4 address.
+The exporter retries once if connection setup or sending fails before the
+complete request has left the client. A socket creation failure ends the
+export immediately. Once the full request is sent, the collector may have
+accepted the span. Neither a lost acknowledgement nor an HTTP error triggers
+another submission. Two attempts can outlast the separate 250 ms flush
+budget. Do not rely on flush for durable delivery.
+
+The worker updates one counter per dequeued span after the final attempt.
+A failed export increments `tinox_telemetry_export_failed_total`. An HTTP
+200 acknowledgement increments `tinox_telemetry_exported_total`. Collector
+partial-success bodies are not interpreted. No exporter traffic creates
+additional spans.
 
 Existing Prometheus metrics infrastructure records
 `tinox_http_server_duration_ns`, `tinox_http_client_duration_ns`,
@@ -210,3 +220,34 @@ outbound call as child. The Collector accepts the exporter's OTLP JSON
 without warnings (empty `parentSpanId` for roots, nanosecond timestamps as
 strings). Partial-success bodies are still not interpreted by the exporter;
 queue drops and failed exports remain visible through their counters.
+
+
+### Export regression checks (#725)
+
+The independent HTTP test uses test-only linker wrappers to fail the first
+connect or send, or both connects. It checks the number of attempts and
+compares complete requests and span IDs at a Python receiver. It also checks
+ordinary success, a 503 response and a receiver that closes after reading the
+complete body. The latter two must produce a failed export with one delivery.
+The wrappers are absent from production builds and official Collector runs.
+
+To repeat all three integration tests concurrently on two CPUs, select two
+allowed CPU IDs on the host. Docker must be running. A SKIP line means the
+corresponding graph was not verified.
+
+```bash
+set -eu
+for i in $(seq 1 15); do
+  taskset -c 0,1 cargo test --profile ci -p tinox --test observability_collector -- --test-threads=3 --nocapture
+done
+```
+
+Each round requires 69 HTTP spans, 20 WebSocket message spans and 24 AMQP
+message spans. The latter two exclude connection task spans. The checks
+require exact operation counts and distinct span IDs, then verify parentage.
+A mismatch reports the observed operation counts. The original CI logs
+showed [23 of 24](https://github.com/subnix-work/tinox/actions/runs/45954510514/job/140357761220)
+and [68 of 69](https://github.com/subnix-work/tinox/actions/runs/46066126904/job/140731747176).
+They do not identify which export step failed. The deterministic probe
+isolates the connection failure addressed by `09b988e0`. It cannot prove the
+cause of those two historical observations.

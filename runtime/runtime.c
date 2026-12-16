@@ -2092,7 +2092,7 @@ static void telemetry_config_error(const char* key) {
     fprintf(stderr, "tinox: invalid telemetry configuration: %s\n", key);
     exit(1);
 }
-// All exporter I/O uses a single absolute 200ms deadline. Numeric IPv4 avoids
+// Each export attempt uses an absolute 200ms deadline. Numeric IPv4 avoids
 // unbounded DNS resolution. Deploy a local collector for TLS/auth/retry routing.
 static int telemetry_wait(int fd, short events, int64_t deadline) {
     for (;;) {
@@ -2157,7 +2157,7 @@ static int telemetry_export_once(const TinoxTelemetryContext* c) {
 }
 static int telemetry_export(const TinoxTelemetryContext* c) {
     int r = telemetry_export_once(c);
-    if (r < 0) r = telemetry_export_once(c); // one retry, only when nothing was delivered
+    if (r < 0) r = telemetry_export_once(c); // retry once before a complete request was sent
     return r > 0;
 }
 static void* telemetry_worker(void* unused) {

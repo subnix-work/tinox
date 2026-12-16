@@ -8,6 +8,34 @@
 __thread int64_t __tinox_err;
 int64_t tinox_main(void) { return 0; }
 
+#ifdef TINOX_TEST_EXPORT
+// Only the independent Python peer harness links the two syscall wrappers.
+// The single-threaded export probe calls the production exporter directly.
+static const char* fault;
+static int attempts;
+int __real_connect(int, const struct sockaddr*, socklen_t);
+ssize_t __real_send(int, const void*, size_t, int);
+
+int __wrap_connect(int fd, const struct sockaddr* address, socklen_t size) {
+    if (fault) {
+        attempts++;
+        if (!strcmp(fault, "refuse-all") || (!strcmp(fault, "refuse-once") && attempts == 1)) {
+            errno = ECONNREFUSED;
+            return -1;
+        }
+    }
+    return __real_connect(fd, address, size);
+}
+
+ssize_t __wrap_send(int fd, const void* data, size_t length, int flags) {
+    if (fault && !strcmp(fault, "send-once") && attempts == 1) {
+        errno = EPIPE;
+        return -1;
+    }
+    return __real_send(fd, data, length, flags);
+}
+#endif
+
 static const char* downstream;
 static void* child(void* ignored) {
     (void)ignored;
@@ -72,6 +100,16 @@ int main(int argc, char** argv) {
     assert(argc >= 2);
     setvbuf(stdout, NULL, _IOLBF, 0);
     telemetryInit();
+#ifdef TINOX_TEST_EXPORT
+    if (!strcmp(argv[1], "export")) {
+        assert(argc == 3 && telemetry_export_enabled);
+        fault = argv[2];
+        assert(telemetryBegin("probe", "", ""));
+        int ok = telemetry_export(&telemetry_context);
+        printf("attempts=%d success=%d span=%s\n", attempts, ok, telemetry_context.span);
+        return 0;
+    }
+#endif
     if (!strcmp(argv[1], "contexts")) contexts();
     else if (!strcmp(argv[1], "server")) {
         assert(argc == 4);
