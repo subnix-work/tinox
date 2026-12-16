@@ -1303,6 +1303,11 @@ class Api {
       </tbody>
     </table>
 
+    <p>For <code>Float32</code> and <code>Float64</code>, <code>a != b</code>
+      gives the same result as <code>!(a == b)</code>. If either value is NaN,
+      only <code>!=</code> returns <code>true</code>, even when comparing a NaN
+      with itself. Positive and negative zero compare equal.</p>
+
     <p><code>s.chars()</code> returns <code>List&lt;String&gt;</code> containing one
       Unicode scalar value per element. Use <code>for ch in s.chars()</code> to
       process complete UTF-8 characters. Combining marks and emoji sequences may

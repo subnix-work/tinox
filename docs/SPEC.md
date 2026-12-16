@@ -1040,6 +1040,11 @@ for row in rows
   range-checked against the declared type (`const b: Int8 = 200` is an error)
   and may initialize any float type; an integral float literal may initialize
   an integer type. Integer arguments may feed float parameters.
+- **Floating-point comparisons.** For `Float32` and `Float64`, `a != b` has the
+  same result as `!(a == b)`. If either operand is NaN, `!=` returns `true`
+  and `==`, `<`, `<=`, `>` and `>=` return `false`. This includes comparisons
+  of a NaN with itself. Positive and negative zero compare equal. Infinities
+  compare equal only when they have the same sign.
 - **Unsigned.** `UInt64` compares, divides, takes remainders and prints as an
   unsigned value. When a `UInt64` meets any other integer, the `UInt64` wins.
   A decimal literal above `Int64` max (up to `18446744073709551615`) has type
