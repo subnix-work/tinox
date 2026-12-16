@@ -166,7 +166,7 @@ namespace tinox.core.array
          */
         fn bubbleSort(arr: List<Int64>) -> List<Int64>
         {
-            var result: List<Int64> = arr
+            var result: List<Int64> = arr.slice(0, arr.len())
             var n: Int64 = result.len()
             var i: Int64 = 0
             while i < n - 1

@@ -1,0 +1,47 @@
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: 3
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: 3
+// expect: 0
+// expect: 7
+// expect: -1
+// expect: 0
+// expect: 2
+// expect: 2
+
+import tinox.core.array
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        var items: List<Int64> = [3, 1, 2]
+        var sorted = Arrays::bubbleSort(items)
+        for value in sorted { println(value) }
+        for value in items { println(value) }
+
+        // Neither a write to the result nor growth of the input may leak across.
+        sorted[0] = 45
+        println(items[0])
+        items.push(77)
+        println(sorted.len())
+
+        // Even when the algorithm makes no swaps, the result must be fresh.
+        const empty: List<Int64> = []
+        const sortedEmpty = Arrays::bubbleSort(empty)
+        sortedEmpty.push(1)
+        println(empty.len())
+        const one: List<Int64> = [7]
+        var sortedOne = Arrays::bubbleSort(one)
+        sortedOne[0] = 9
+        println(one[0])
+
+        const duplicates: List<Int64> = [2, -1, 2, 0]
+        for value in Arrays::bubbleSort(duplicates) { println(value) }
+        return 0
+    }
+}
