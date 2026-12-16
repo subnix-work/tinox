@@ -148,9 +148,46 @@ fn resolve_registry_base_url(explicit_repo: Option<&str>, manifest: &TinoxManife
 #[serde(default)]
 pub struct TinoxManifest {
     pub package: Option<Package>,
+    pub language: Language,
     pub dependencies: Vec<Dependency>,
     pub repositories: Vec<Repository>,
     pub overrides: Vec<LocalOverride>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Language {
+    pub checked_exceptions: CheckedExceptions,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedExceptions {
+    #[default]
+    Off,
+    Warn,
+    Error,
+}
+
+impl<'de> Deserialize<'de> for CheckedExceptions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, expecting = "a checked_exceptions mode (off, warn, error) or boolean")]
+        enum Setting {
+            Flag(bool),
+            Mode(String),
+        }
+        // Keep accepting quoted booleans from the original reader.
+        match Setting::deserialize(deserializer)? {
+            Setting::Flag(true) => Ok(Self::Warn),
+            Setting::Flag(false) => Ok(Self::Off),
+            Setting::Mode(mode) => match mode.as_str() {
+                "off" | "false" => Ok(Self::Off),
+                "warn" | "true" => Ok(Self::Warn),
+                "error" => Ok(Self::Error),
+                _ => Err(serde::de::Error::custom("expected checked_exceptions to be off, warn, error or a boolean")),
+            },
+        }
+    }
 }
 
 /// A `[[overrides]]` table (issue #313): maps a package coordinate
@@ -2323,7 +2360,7 @@ mod tests {
             package: Some(Package { entry: None, name: "demo".to_string(), version: "0.1.0".to_string(), description: String::new(), group: None, compiler: None }),
             dependencies: vec![dep("com.example", "mylib", "1.0.0")],
             repositories: Vec::new(),
-            overrides: Vec::new(),
+            ..TinoxManifest::default()
         };
         write_manifest(&dir, &manifest).unwrap();
         let written = fs::read_to_string(dir.join("tinox.toml")).unwrap();
@@ -2366,7 +2403,7 @@ mod tests {
             package: Some(Package { entry: None, name: "demo".to_string(), version: "0.1.0".to_string(), description: String::new(), group: None, compiler: None }),
             dependencies: vec![],
             repositories: vec![Repository { id: "internal".to_string(), url: "https://pkg.example.internal".to_string() }],
-            overrides: Vec::new(),
+            ..TinoxManifest::default()
         };
         write_manifest(&dir, &manifest).unwrap();
 
@@ -2419,7 +2456,7 @@ mod tests {
             package: None,
             dependencies: vec![],
             repositories: vec![Repository { id: "internal".to_string(), url: "https://pkg.example.internal".to_string() }],
-            overrides: Vec::new(),
+            ..TinoxManifest::default()
         };
         assert_eq!(
             effective_download_url(&d, &m).unwrap(),
@@ -2436,7 +2473,7 @@ mod tests {
             package: None,
             dependencies: vec![],
             repositories: vec![Repository { id: "internal".to_string(), url: "https://pkg.example.internal/".to_string() }],
-            overrides: Vec::new(),
+            ..TinoxManifest::default()
         };
         assert_eq!(
             effective_download_url(&d, &m).unwrap(),
@@ -2501,7 +2538,7 @@ mod tests {
             package: None,
             dependencies: vec![d],
             repositories: Vec::new(),
-            overrides: Vec::new(),
+            ..TinoxManifest::default()
         };
         let (dirs, missing) = global_dep_dirs(&manifest);
         assert!(dirs.is_empty());
@@ -2539,7 +2576,7 @@ mod tests {
 
         let mut d = dep("tinox.core", "oidc", "1.0.0");
         d.url = None;
-        let manifest = TinoxManifest { package: None, dependencies: vec![d], repositories: Vec::new(), overrides: Vec::new() };
+        let manifest = TinoxManifest { package: None, dependencies: vec![d], ..TinoxManifest::default() };
         let (mut dirs, missing) = global_dep_dirs(&manifest);
         dirs.sort();
         let mut expected = vec![oidc_dir, oauth2_dir];
@@ -2646,7 +2683,7 @@ mod tests {
             package: None,
             dependencies: vec![],
             repositories: vec![Repository { id: "internal".to_string(), url: "https://pkg.example.com/".to_string() }],
-            overrides: Vec::new(),
+            ..TinoxManifest::default()
         };
         assert_eq!(resolve_registry_base_url(Some("internal"), &m).unwrap(), "https://pkg.example.com");
     }

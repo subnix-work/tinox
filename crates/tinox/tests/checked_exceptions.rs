@@ -21,9 +21,12 @@ fn project(name: &str, mode: &str, service: &str) -> std::path::PathBuf {
 }
 
 fn check(dir: &Path) -> (bool, String) {
+    invoke(dir, &["check", "src/Main.tnx"])
+}
+
+fn invoke(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_tinox"))
-        .arg("check")
-        .arg("src/Main.tnx")
+        .args(args)
         .current_dir(dir)
         .output()
         .unwrap();
@@ -60,4 +63,42 @@ fn the_checker_is_off_by_default() {
     let (ok, text) = check(&project("off", "off", LEAKY));
     assert!(ok, "{text}");
     assert!(!text.contains("may raise"), "{text}");
+}
+
+#[test]
+fn toml_comments_and_literals_preserve_exception_policy() {
+    let dir = project("policy", "off", LEAKY);
+    let path = dir.join("tinox.toml");
+    let template = std::fs::read_to_string(&path).unwrap();
+    for (value, succeeds, reports) in [
+        (r#""error" # enforce"#, false, true),
+        ("'error'", false, true),
+        ("'warn' # advisory", true, true),
+        ("true", true, true),
+        ("false", true, false),
+    ] {
+        std::fs::write(&path, template.replace("\"off\"", value)).unwrap();
+        for args in [&["check", "src/Main.tnx"][..], &["build", "src/Main.tnx", "--force"]] {
+            let (ok, text) = invoke(&dir, args);
+            assert_eq!(ok, succeeds, "{args:?} {value}: {text}");
+            assert_eq!(text.contains("may raise NotFound"), reports, "{args:?} {value}: {text}");
+            if succeeds && reports {
+                assert!(text.contains("warning:"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_policy_reports_the_manifest_key_and_location() {
+    let dir = project("invalid", "off", FIXED);
+    let path = dir.join("tinox.toml");
+    let template = std::fs::read_to_string(&path).unwrap();
+    for value in ["'erorr'", "42"] {
+        std::fs::write(&path, template.replace("\"off\"", value)).unwrap();
+        for args in [&["install"][..], &["check", "src/Main.tnx"], &["build", "src/Main.tnx", "--force"]] {
+            let (ok, text) = invoke(&dir, args);
+            assert!(!ok && text.contains("tinox.toml:7:") && text.contains("checked_exceptions"), "{args:?} {value}: {text}");
+        }
+    }
 }

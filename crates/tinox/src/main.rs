@@ -516,39 +516,6 @@ fn read_startup_banner_config() -> bool {
     true
 }
 
-/// `[language] checked_exceptions` in the nearest `tinox.toml` (#524): `"warn"` / `true` report
-/// uncaught, undeclared `@Error` classes as warnings, `"error"` fails the build. Returns the
-/// project root together with `true` when violations are errors.
-fn read_checked_exceptions_config() -> Option<(PathBuf, bool)> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            let mut in_language = false;
-            let mut mode = None;
-            for line in content.lines() {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_language = line == "[language]";
-                    continue;
-                }
-                if !in_language { continue; }
-                if let Some(rest) = line.strip_prefix("checked_exceptions") {
-                    let value = rest.trim().strip_prefix('=').map(|v| v.trim().trim_matches('"')).unwrap_or("");
-                    mode = match value {
-                        "warn" | "true" => Some(false),
-                        "error" => Some(true),
-                        _ => None,
-                    };
-                }
-            }
-            return mode.map(|errors| (dir, errors));
-        }
-        if !dir.pop() { return None; }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AnalysisLevel { Error, Warn, Off }
 
@@ -635,17 +602,16 @@ fn check_complexity(ast: &tinox_parser::SourceFile, reported: &mut HashSet<Strin
 }
 
 /// Runs the `@Throws` checker on the project's own sources when the project enables it.
-fn check_declared_exceptions(ast: &tinox_parser::SourceFile) -> Result<(), Failure> {
-    let Some((root, as_error)) = read_checked_exceptions_config() else { return Ok(()) };
-    let root = root.canonicalize().unwrap_or(root);
+fn check_declared_exceptions(ast: &tinox_parser::SourceFile, root: &Path, mode: pm::CheckedExceptions) -> Result<(), Failure> {
+    if mode == pm::CheckedExceptions::Off { return Ok(()) }
     let report = tinox_typecheck::throws::check(&ast.decls, &|file: &str| {
         let path = Path::new(file);
-        path.starts_with(&root) && !path.components().any(|c| c.as_os_str() == ".tinox")
+        path.starts_with(root) && !path.components().any(|c| c.as_os_str() == ".tinox")
     });
     for w in &report.warnings {
         eprintln!("warning: {}:{}:{}: {}", w.file, w.span.start.line, w.span.start.column, w.message);
     }
-    if as_error {
+    if mode == pm::CheckedExceptions::Error {
         if let Some(first) = report.violations.first() {
             let mut failure = Failure::new("checked-exceptions", Some(first.file.as_str()), Some(first.span), first.message.clone());
             for v in report.violations.iter().skip(1) {
@@ -2163,7 +2129,6 @@ fn check(args: &[String]) {
         prepare_program_covering(input, project).and_then(|(ast, _)| {
             let ann = tinox_typecheck::annotations::process_annotations(&ast);
             validate_program_annotations(&ast, &ann, input)?;
-            check_declared_exceptions(&ast)?;
             check_complexity(&ast, &mut project.complexity_warnings)?;
             for warning in ann.deprecated_warnings.iter().chain(&ann.shared_state_warnings) { eprintln!("warning: {warning}"); }
             Ok(())
@@ -3619,10 +3584,25 @@ fn runtime_c_path() -> Option<PathBuf> {
 /// `resolve_imports`'s use of the latter to distinguish "never declared"
 /// from "declared but `tinox install` wasn't run").
 fn load_dep_dirs(base_dir: &Path) -> Result<(Vec<PathBuf>, Vec<pm::MissingDep>), String> {
-    match pm::find_project_root_from(base_dir) {
-        Some(root) => pm::dependency_dirs(&root, &pm::read_root_manifest(&root)?),
-        None => Ok(Default::default()),
-    }
+    Ok(load_project_inputs(base_dir)?.dependencies)
+}
+
+#[derive(Default)]
+struct ProjectInputs {
+    root: Option<PathBuf>,
+    dependencies: (Vec<PathBuf>, Vec<pm::MissingDep>),
+    checked_exceptions: pm::CheckedExceptions,
+}
+
+// Read compiler pin, dependencies and language policy from one manifest.
+fn load_project_inputs(base_dir: &Path) -> Result<ProjectInputs, String> {
+    let Some(root) = pm::find_project_root_from(base_dir) else { return Ok(ProjectInputs::default()) };
+    let manifest = pm::read_root_manifest(&root)?;
+    Ok(ProjectInputs {
+        dependencies: pm::dependency_dirs(&root, &manifest)?,
+        checked_exceptions: manifest.language.checked_exceptions,
+        root: Some(root),
+    })
 }
 
 /// `tinox.core` module names (artifactIds) declared in the nearest
@@ -5073,28 +5053,30 @@ fn prepare_program_covering(
         .unwrap_or(Path::new("."))
         .to_path_buf();
     let mut visited = HashSet::new();
-    if let Ok(canonical) = Path::new(input_path).canonicalize() {
-        visited.insert(canonical);
-    }
-    let (dep_dirs, missing_deps) = load_dep_dirs(&base_dir)?;
+    // Match the canonical source identities used by the exception checker.
+    let entry = Path::new(input_path).canonicalize()
+        .map_err(|e| Failure::new("io", Some(input_path), None, e.to_string()))?;
+    visited.insert(entry.clone());
+    let inputs = load_project_inputs(entry.parent().unwrap_or(&base_dir))?;
+    let (dep_dirs, missing_deps) = inputs.dependencies;
     resolve_imports(&mut ast, &base_dir, Path::new(input_path), &mut visited, &dep_dirs, &missing_deps)?;
     project.covered.extend(visited);
     // No "Import error:" prefix here: this pass reports more than import
     // problems, and labels the import ones itself (see its own tail).
-    let scope = pm::find_project_root_from(&base_dir);
-    let checks = project.visibility.entry(scope).or_default();
+    let checks = project.visibility.entry(inputs.root.clone()).or_default();
     check_visibility(Path::new(input_path), &dep_dirs, &missing_deps, checks)?;
     synthesize_accessors(&mut ast, input_path)
         .map_err(|e| Failure::new("internal", Some(input_path), None, e))?;
     // NodeIds for the type table (typecheck → codegen)
     tinox_parser::assign_node_ids(&mut ast);
 
-    let project_root = Path::new(input_path).canonicalize().ok().and_then(|entry| {
-        pm::find_project_root_from(&entry).or_else(|| entry.parent().map(Path::to_path_buf))
-    });
-    let checked = tinox_typecheck::cache::check_program_cached(&ast, project_root.as_deref())
+    let project_root = inputs.root.as_deref().or_else(|| entry.parent());
+    let checked = tinox_typecheck::cache::check_program_cached(&ast, project_root)
         .map_err(|e| Failure::errors(e.errors, "type", Some(input_path)))?;
     for warning in &checked.warnings { eprintln!("warning: {warning}"); }
+    if let Some(root) = inputs.root {
+        check_declared_exceptions(&ast, &root, inputs.checked_exceptions)?;
+    }
     Ok((ast, checked))
 }
 
@@ -5387,7 +5369,6 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
     let ann_result = tinox_typecheck::annotations::process_annotations(&ast);
     drop(annotation_stage);
     validate_program_annotations(&ast, &ann_result, input_path)?;
-    check_declared_exceptions(&ast)?;
     check_complexity(&ast, &mut HashSet::new())?;
     if progress {
         for warning in ann_result.deprecated_warnings.iter().chain(&ann_result.shared_state_warnings) {
