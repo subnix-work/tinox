@@ -6,14 +6,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// `[package]`'s `name`/`version`/`description`/`group` — parsed/written by
-/// `parse_manifest`/`write_manifest` (hand-rolled, see there for why).
+/// `parse_manifest`/`write_manifest` using TOML syntax.
 ///
 /// `group` is optional (most projects never publish, so most manifests
 /// have no reason to declare one) — only `tinox publish` (issue #172)
 /// requires it, since `name`/`version` alone aren't full registry
 /// coordinates without it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct Package {
+    pub entry: Option<String>,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -49,7 +51,7 @@ pub fn check_compiler_version(manifest: &TinoxManifest, what: &str, required: bo
 /// One `[[repositories]]` table — a named base URL a `Dependency` can
 /// reference by `id`. Purely local configuration (tinox.toml only), never
 /// itself fetched or cached.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Repository {
     pub id: String,
     pub url: String,
@@ -60,7 +62,7 @@ pub struct Repository {
 pub const DEFAULT_REPOSITORY_URL: &str = "https://central.tinox-lang.de";
 
 /// One `[[dependencies]]` table — parsed/written by
-/// `parse_manifest`/`write_manifest` (hand-rolled, see there for why).
+/// `parse_manifest`/`write_manifest` using TOML syntax.
 ///
 /// Exactly one of `url`/`repository` may be set (see
 /// `effective_download_url`): `url` is the legacy, explicit-URL form
@@ -69,7 +71,8 @@ pub const DEFAULT_REPOSITORY_URL: &str = "https://central.tinox-lang.de";
 /// against. If neither is set, resolution falls back to
 /// `DEFAULT_REPOSITORY_URL` — an unqualified dependency does NOT pick "the
 /// first configured repository," it always uses the hardcoded default.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Dependency {
     pub group: String,
     pub artifact_id: String,
@@ -141,7 +144,8 @@ fn resolve_registry_base_url(explicit_repo: Option<&str>, manifest: &TinoxManife
     Ok(base.trim_end_matches('/').to_string())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct TinoxManifest {
     pub package: Option<Package>,
     pub dependencies: Vec<Dependency>,
@@ -156,7 +160,8 @@ pub struct TinoxManifest {
 /// overrides are honored; an installed dependency's own `[[overrides]]`
 /// are ignored, so a published package can never redirect its consumers.
 /// `path` is as written (relative to the declaring manifest's directory).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LocalOverride {
     pub group: String,
     pub artifact_id: String,
@@ -392,147 +397,44 @@ pub fn find_project_root() -> Option<PathBuf> {
     std::env::current_dir().ok().and_then(|d| find_project_root_from(&d))
 }
 
-#[derive(PartialEq, Clone, Copy)]
-enum ManifestSection {
-    None,
-    Package,
-    Dependency,
-    Repository,
-    Override,
-    Other,
-}
-
-fn manifest_section_for(header_line: &str) -> ManifestSection {
-    if header_line == "[[dependencies]]" {
-        ManifestSection::Dependency
-    } else if header_line == "[[repositories]]" {
-        ManifestSection::Repository
-    } else if header_line == "[[overrides]]" {
-        ManifestSection::Override
-    } else if header_line == "[package]" {
-        ManifestSection::Package
-    } else {
-        ManifestSection::Other
-    }
-}
-
-/// `key = "value"` (or bare `key = value`) → `(key, unquoted value)`, the
-/// same convention every other tinox.toml reader in this codebase already
-/// uses (see `read_project_entry`/`read_metrics_section` in `main.rs`).
-fn parse_toml_kv(line: &str) -> Option<(&str, String)> {
-    let (key, value) = line.split_once('=')?;
-    Some((key.trim(), value.trim().trim_matches('"').to_string()))
-}
-
-/// Parses `[package]` (name/version/description) and every `[[dependencies]]`
-/// table from `tinox.toml`'s content — hand-rolled rather than a TOML crate
-/// dependency, matching every other tinox.toml reader in this codebase.
-/// Unknown keys (`[package] entry`/`output`, `[build]`, `[metrics]`, …) are
-/// simply skipped here, not lost — `write_manifest` below only ever
-/// rewrites the keys THIS function understands, leaving the rest of the
-/// file untouched (see #154 — a prior version of this used a completely
-/// separate `tinox.yaml` file/format that the rest of the CLI never read).
-fn parse_manifest(content: &str) -> TinoxManifest {
-    let mut section = ManifestSection::None;
-    let mut pkg_name = String::new();
-    let mut pkg_version = String::new();
-    let mut pkg_description = String::new();
-    let mut pkg_group: Option<String> = None;
-    let mut pkg_compiler: Option<String> = None;
-    let mut have_package = false;
-
-    fn empty_dep() -> Dependency {
-        Dependency { group: String::new(), artifact_id: String::new(), version: String::new(), url: None, repository: None, sha256: None }
-    }
-    fn empty_repo() -> Repository {
-        Repository { id: String::new(), url: String::new() }
-    }
-
-    let mut dependencies: Vec<Dependency> = Vec::new();
-    let mut cur = empty_dep();
-    let mut have_cur = false;
-
-    let mut repositories: Vec<Repository> = Vec::new();
-    let mut cur_repo = empty_repo();
-    let mut have_cur_repo = false;
-
-    let mut overrides: Vec<LocalOverride> = Vec::new();
-    let mut cur_ovr = LocalOverride { group: String::new(), artifact_id: String::new(), path: String::new() };
-    let mut have_cur_ovr = false;
-
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.starts_with('[') {
-            if have_cur {
-                dependencies.push(std::mem::replace(&mut cur, empty_dep()));
-                have_cur = false;
+// A TOML source line may include credentials. Keep the key and location
+// without rendering the entire line in compiler or package-manager output.
+fn manifest_error(content: &str, mut error: toml_edit::de::Error) -> String {
+    error.set_input(None);
+    let mut message = error.to_string();
+    let location = error.span().and_then(|span| content.get(..span.start)).map(|prefix| {
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+        // Syntax errors can precede deserialization and lack a key path.
+        if !message.contains("\nin `") {
+            if let Some((key, _)) = content.lines().nth(line - 1).and_then(|s| s.split_once('=')) {
+                if toml_edit::Key::parse(key.trim()).is_ok() {
+                    message.push_str(&format!("in `{}`", key.trim()));
+                }
             }
-            if have_cur_repo {
-                repositories.push(std::mem::replace(&mut cur_repo, empty_repo()));
-                have_cur_repo = false;
-            }
-            if have_cur_ovr {
-                let empty = LocalOverride { group: String::new(), artifact_id: String::new(), path: String::new() };
-                overrides.push(std::mem::replace(&mut cur_ovr, empty));
-                have_cur_ovr = false;
-            }
-            section = manifest_section_for(line);
-            if section == ManifestSection::Override {
-                have_cur_ovr = true;
-            } else if section == ManifestSection::Dependency {
-                have_cur = true;
-            } else if section == ManifestSection::Repository {
-                have_cur_repo = true;
-            } else if section == ManifestSection::Package {
-                have_package = true;
-            }
-            continue;
         }
-        let Some((key, value)) = parse_toml_kv(line) else { continue };
-        match section {
-            ManifestSection::Package => match key {
-                "name" => pkg_name = value,
-                "version" => pkg_version = value,
-                "description" => pkg_description = value,
-                "group" if !value.is_empty() => pkg_group = Some(value),
-                "compiler" if !value.is_empty() => pkg_compiler = Some(value),
-                _ => {}
-            },
-            ManifestSection::Dependency => match key {
-                "group" => cur.group = value,
-                "artifactId" => cur.artifact_id = value,
-                "version" => cur.version = value,
-                "url" if !value.is_empty() => cur.url = Some(value),
-                "repository" if !value.is_empty() => cur.repository = Some(value),
-                "sha256" if !value.is_empty() => cur.sha256 = Some(value),
-                _ => {}
-            },
-            ManifestSection::Repository => match key {
-                "id" => cur_repo.id = value,
-                "url" => cur_repo.url = value,
-                _ => {}
-            },
-            ManifestSection::Override => match key {
-                "group" => cur_ovr.group = value,
-                "artifactId" => cur_ovr.artifact_id = value,
-                "path" => cur_ovr.path = value,
-                _ => {}
-            },
-            ManifestSection::None | ManifestSection::Other => {}
-        }
-    }
-    if have_cur_ovr {
-        overrides.push(cur_ovr);
-    }
-    if have_cur {
-        dependencies.push(cur);
-    }
-    if have_cur_repo {
-        repositories.push(cur_repo);
-    }
+        format!(":{line}:{column}")
+    }).unwrap_or_default();
+    format!("invalid tinox.toml{location}: {}", message.trim_end())
+}
 
-    let package = have_package.then_some(Package { name: pkg_name, version: pkg_version, description: pkg_description, group: pkg_group, compiler: pkg_compiler });
-    TinoxManifest { package, dependencies, repositories, overrides }
+/// Parse the full document so quoted strings, table headers, comments and
+/// duplicate keys have the same meaning for every package-manager command.
+pub fn parse_manifest(content: &str) -> Result<TinoxManifest, String> {
+    let mut manifest: TinoxManifest = toml_edit::de::from_str(content)
+        .map_err(|e| manifest_error(content, e))?;
+    // Empty optional strings historically mean "unspecified".
+    if let Some(pkg) = &mut manifest.package {
+        pkg.compiler = pkg.compiler.take().filter(|s| !s.is_empty());
+        pkg.group = pkg.group.take().filter(|s| !s.is_empty());
+        pkg.entry = pkg.entry.take().filter(|s| !s.is_empty());
+    }
+    for dep in &mut manifest.dependencies {
+        dep.url = dep.url.take().filter(|s| !s.is_empty());
+        dep.repository = dep.repository.take().filter(|s| !s.is_empty());
+        dep.sha256 = dep.sha256.take().filter(|s| !s.is_empty());
+    }
+    Ok(manifest)
 }
 
 pub fn read_manifest(root: &Path) -> Result<TinoxManifest, String> {
@@ -542,7 +444,7 @@ pub fn read_manifest(root: &Path) -> Result<TinoxManifest, String> {
     }
     let content = crate::build_cache::read_to_string(&toml_path)
         .map_err(|e| format!("Cannot read tinox.toml: {}", e))?;
-    Ok(parse_manifest(&content))
+    parse_manifest(&content).map_err(|e| format!("{}: {e}", toml_path.display()))
 }
 
 /// `read_manifest` for the project being built: a `[package]` section
@@ -553,112 +455,50 @@ pub fn read_root_manifest(root: &Path) -> Result<TinoxManifest, String> {
     Ok(manifest)
 }
 
-fn format_dependency(dep: &Dependency) -> String {
-    let mut s = format!(
-        "[[dependencies]]\ngroup = \"{}\"\nartifactId = \"{}\"\nversion = \"{}\"\n",
-        dep.group, dep.artifact_id, dep.version
-    );
-    if let Some(url) = &dep.url {
-        s.push_str(&format!("url = \"{}\"\n", url));
+fn write_tables<T: Serialize>(doc: &mut toml_edit::DocumentMut, key: &str, values: &[T]) -> Result<(), String> {
+    if values.is_empty() {
+        doc.remove(key);
+        return Ok(());
     }
-    if let Some(repository) = &dep.repository {
-        s.push_str(&format!("repository = \"{}\"\n", repository));
+    let mut tables = toml_edit::ArrayOfTables::new();
+    for value in values {
+        let row = toml_edit::ser::to_document(value).map_err(|e| format!("cannot write {key}: {e}"))?;
+        tables.push(row.into_table());
     }
-    if let Some(sha256) = &dep.sha256 {
-        s.push_str(&format!("sha256 = \"{}\"\n", sha256));
-    }
-    s
+    doc[key] = toml_edit::Item::ArrayOfTables(tables);
+    Ok(())
 }
 
-fn format_repository(repo: &Repository) -> String {
-    format!("[[repositories]]\nid = \"{}\"\nurl = \"{}\"\n", repo.id, repo.url)
-}
-
-/// Surgically rewrites `tinox.toml`'s `name`/`version`/`description` keys
-/// (inside `[package]`) and every `[[dependencies]]` table, leaving every
-/// OTHER line untouched — `entry`/`output` inside `[package]`, `[build]`,
-/// `[metrics]`, `[database]`, comments, … all round-trip byte-for-byte.
-/// A blind whole-file rewrite from just the `TinoxManifest` struct (which
-/// doesn't model those other keys/sections at all) would silently drop
-/// them — exactly the failure mode #154 was filed over, just moved one
-/// layer deeper if done carelessly.
+/// Edit the original document. Serializing only the modeled fields would
+/// discard unrelated configuration (#154). Reuse unchanged package values
+/// to retain their quoting and comments.
 pub fn write_manifest(root: &Path, manifest: &TinoxManifest) -> Result<(), String> {
-    let toml_path = root.join("tinox.toml");
-    let existing = if toml_path.exists() {
-        crate::build_cache::read_to_string(&toml_path).map_err(|e| format!("Cannot read tinox.toml: {}", e))?
+    use toml_edit::{value, DocumentMut, Item, Table};
+    let path = root.join("tinox.toml");
+    let mut doc = if path.exists() {
+        let content = crate::build_cache::read_to_string(&path)
+            .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        content.parse::<DocumentMut>().map_err(|e| manifest_error(&content, e.into()))?
     } else {
-        String::new()
+        DocumentMut::new()
     };
-
-    let mut out: Vec<String> = Vec::new();
-    let mut section = ManifestSection::None;
-    let mut saw_package_header = false;
-
-    for raw_line in existing.lines() {
-        let line = raw_line.trim();
-        if line.starts_with('[') {
-            section = manifest_section_for(line);
-            if section == ManifestSection::Dependency || section == ManifestSection::Repository {
-                continue; // dropped — every [[dependencies]]/[[repositories]] table is rebuilt below
+    if let Some(pkg) = &manifest.package {
+        if !doc.contains_key("package") {
+            let mut table = Table::new();
+            table["compiler"] = value(pkg.compiler.as_deref().unwrap_or(COMPILER_VERSION));
+            doc["package"] = Item::Table(table);
+        }
+        let table = doc["package"].as_table_like_mut()
+            .ok_or_else(|| format!("{}: expected a package table", path.display()))?;
+        for (key, text) in [("name", &pkg.name), ("version", &pkg.version), ("description", &pkg.description)] {
+            if table.get(key).and_then(Item::as_str) != Some(text.as_str()) {
+                table.insert(key, value(text.as_str()));
             }
-            out.push(raw_line.to_string());
-            if section == ManifestSection::Package {
-                saw_package_header = true;
-                // Fresh name/version/description right after the header;
-                // any OLD copies of these three keys further down this
-                // section are skipped below, everything else (entry,
-                // output, …) round-trips untouched.
-                if let Some(pkg) = &manifest.package {
-                    out.push(format!("name = \"{}\"", pkg.name));
-                    out.push(format!("version = \"{}\"", pkg.version));
-                    out.push(format!("description = \"{}\"", pkg.description));
-                }
-            }
-            continue;
-        }
-        match section {
-            ManifestSection::Dependency | ManifestSection::Repository => {} // dropped — rebuilt below
-            ManifestSection::Package => {
-                let key = parse_toml_kv(line).map(|(k, _)| k);
-                if !matches!(key, Some("name" | "version" | "description")) {
-                    out.push(raw_line.to_string());
-                }
-            }
-            ManifestSection::None | ManifestSection::Other | ManifestSection::Override => out.push(raw_line.to_string()),
         }
     }
-
-    let mut content = out.join("\n");
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    if !saw_package_header {
-        if let Some(pkg) = &manifest.package {
-            content.push_str(&format!(
-                "[package]\ncompiler = \"{}\"\nname = \"{}\"\nversion = \"{}\"\ndescription = \"{}\"\n",
-                pkg.compiler.as_deref().unwrap_or(COMPILER_VERSION), pkg.name, pkg.version, pkg.description
-            ));
-        }
-    }
-    if !manifest.repositories.is_empty() {
-        content.push('\n');
-        for repo in &manifest.repositories {
-            content.push_str(&format_repository(repo));
-            content.push('\n');
-        }
-        content.pop();
-    }
-    if !manifest.dependencies.is_empty() {
-        content.push('\n');
-        for dep in &manifest.dependencies {
-            content.push_str(&format_dependency(dep));
-            content.push('\n');
-        }
-        // Drop the one trailing blank line left after the last dependency block.
-        content.pop();
-    }
-
-    fs::write(&toml_path, content).map_err(|e| format!("Cannot write tinox.toml: {}", e))
+    write_tables(&mut doc, "repositories", &manifest.repositories)?;
+    write_tables(&mut doc, "dependencies", &manifest.dependencies)?;
+    fs::write(&path, doc.to_string()).map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
 /// Rejects anything that isn't a single, plain path segment: empty, ".", "..",
@@ -2397,7 +2237,7 @@ mod tests {
     #[test]
     fn parse_manifest_reads_package_and_dependencies() {
         let content = "[package]\ncompiler = \"2.9.11\"\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"x\"\nentry = \"src/main.tnx\"\n\n[[dependencies]]\ngroup = \"com.example\"\nartifactId = \"mylib\"\nversion = \"1.0.0\"\nurl = \"https://example.com/mylib.tar.gz\"\nsha256 = \"abc123\"\n";
-        let m = parse_manifest(content);
+        let m = parse_manifest(content).unwrap();
         let pkg = m.package.expect("package");
         assert_eq!(pkg.name, "demo");
         assert_eq!(pkg.version, "0.1.0");
@@ -2410,7 +2250,7 @@ mod tests {
 
     #[test]
     fn parse_manifest_missing_file_content_has_no_package() {
-        let m = parse_manifest("");
+        let m = parse_manifest("").unwrap();
         assert!(m.package.is_none());
         assert!(m.dependencies.is_empty());
     }
@@ -2452,6 +2292,26 @@ mod tests {
     }
 
     #[test]
+    fn manifest_edits_preserve_quoted_metadata_and_unrelated_tables() {
+        let dir = std::env::temp_dir().join(format!("tinox-pm-quoted-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let package = format!(
+            "[package] # root\ncompiler = '{COMPILER_VERSION}' # pinned\nname = 'demo'\nversion = '1'\ndescription = 'C# = \"demo\"' # keep\n"
+        );
+        let other = "[language] # policy\nchecked_exceptions = 'error' # enforce\n[custom]\nvalues = ['#', '=']\n";
+        fs::write(dir.join("tinox.toml"), format!("{package}{other}")).unwrap();
+        let mut manifest = read_root_manifest(&dir).unwrap();
+        manifest.dependencies.push(dep("com.example", "mylib", "1.0.0"));
+        write_manifest(&dir, &manifest).unwrap();
+        let text = fs::read_to_string(dir.join("tinox.toml")).unwrap();
+        assert!(text.contains(&package) && text.contains(other), "{text}");
+        let reread = read_root_manifest(&dir).unwrap();
+        assert_eq!(reread.package.unwrap().description, "C# = \"demo\"");
+        assert_eq!(reread.dependencies[0].artifact_id, "mylib");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn write_manifest_dedup_replaces_existing_coordinate() {
         let dir = std::env::temp_dir().join(format!(
             "tinox-pm-test-{}-{}",
@@ -2460,7 +2320,7 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let mut manifest = TinoxManifest {
-            package: Some(Package { name: "demo".to_string(), version: "0.1.0".to_string(), description: String::new(), group: None, compiler: None }),
+            package: Some(Package { entry: None, name: "demo".to_string(), version: "0.1.0".to_string(), description: String::new(), group: None, compiler: None }),
             dependencies: vec![dep("com.example", "mylib", "1.0.0")],
             repositories: Vec::new(),
             overrides: Vec::new(),
@@ -2484,7 +2344,7 @@ mod tests {
     #[test]
     fn parse_manifest_reads_repositories_and_coordinate_only_dependency() {
         let content = "[[repositories]]\nid = \"internal\"\nurl = \"https://pkg.example.internal\"\n\n[[dependencies]]\ngroup = \"tinox.core\"\nartifactId = \"rest\"\nversion = \"1.0.0\"\n\n[[dependencies]]\ngroup = \"com.acme\"\nartifactId = \"widgets\"\nversion = \"2.1.0\"\nrepository = \"internal\"\n";
-        let m = parse_manifest(content);
+        let m = parse_manifest(content).unwrap();
         assert_eq!(m.repositories.len(), 1);
         assert_eq!(m.repositories[0].id, "internal");
         assert_eq!(m.repositories[0].url, "https://pkg.example.internal");
@@ -2503,7 +2363,7 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let manifest = TinoxManifest {
-            package: Some(Package { name: "demo".to_string(), version: "0.1.0".to_string(), description: String::new(), group: None, compiler: None }),
+            package: Some(Package { entry: None, name: "demo".to_string(), version: "0.1.0".to_string(), description: String::new(), group: None, compiler: None }),
             dependencies: vec![],
             repositories: vec![Repository { id: "internal".to_string(), url: "https://pkg.example.internal".to_string() }],
             overrides: Vec::new(),
@@ -2801,14 +2661,14 @@ mod tests {
     #[test]
     fn parse_manifest_reads_package_group() {
         let content = "[package]\ncompiler = \"2.9.11\"\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"\"\ngroup = \"com.example\"\n";
-        let m = parse_manifest(content);
+        let m = parse_manifest(content).unwrap();
         assert_eq!(m.package.expect("package").group.as_deref(), Some("com.example"));
     }
 
     #[test]
     fn parse_manifest_missing_group_is_none() {
         let content = "[package]\ncompiler = \"2.9.11\"\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"\"\n";
-        let m = parse_manifest(content);
+        let m = parse_manifest(content).unwrap();
         assert_eq!(m.package.expect("package").group, None);
     }
 
@@ -2916,6 +2776,7 @@ mod tests {
 
     fn pkg_named(name: &str, group: Option<&str>) -> Package {
         Package {
+            entry: None,
             name: name.to_string(),
             version: "1.0.0".to_string(),
             description: String::new(),
@@ -3008,7 +2869,7 @@ mod tests {
     #[test]
     fn parse_manifest_reads_overrides_and_write_manifest_preserves_them() {
         let content = "[package]\ncompiler = \"2.9.11\"\nname = \"p\"\nversion = \"1.0.0\"\ndescription = \"\"\n\n[[overrides]]\ngroup = \"tinox.core\"\nartifactId = \"crypto\"\npath = \"../crypto\"\n";
-        let m = parse_manifest(content);
+        let m = parse_manifest(content).unwrap();
         assert_eq!(
             m.overrides,
             vec![LocalOverride { group: "tinox.core".into(), artifact_id: "crypto".into(), path: "../crypto".into() }]

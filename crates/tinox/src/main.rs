@@ -311,28 +311,9 @@ fn fmt(args: &[String]) {
     }
 }
 
-/// Returns the entry `.tnx` file for the current project.
-/// Read `entry` from the nearest `tinox.toml`'s `[package]` section, if present.
-fn read_project_entry(content: &str) -> Option<String> {
-    let mut in_package = false;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_package = line == "[package]";
-            continue;
-        }
-        if !in_package { continue; }
-        if let Some(rest) = line.strip_prefix("entry") {
-            let rest = rest.trim();
-            if let Some(rest) = rest.strip_prefix('=') {
-                let entry = rest.trim().trim_matches('"').to_string();
-                if !entry.is_empty() {
-                    return Some(entry);
-                }
-            }
-        }
-    }
-    None
+/// Resolve the entry with the same package parser used by install and build.
+fn read_project_entry(content: &str) -> Result<Option<String>, String> {
+    Ok(pm::parse_manifest(content)?.package.and_then(|pkg| pkg.entry))
 }
 
 /// The entry files to try, in order, for a project whose `tinox.toml` is
@@ -343,11 +324,11 @@ fn read_project_entry(content: &str) -> Option<String> {
 /// Split out of `resolve_entry_file` purely so it can be tested: that
 /// function reads `current_dir()` and touches the filesystem, this is the
 /// part with the actual decision in it.
-fn entry_candidates(content: &str) -> Vec<String> {
-    match read_project_entry(content) {
+fn entry_candidates(content: &str) -> Result<Vec<String>, String> {
+    Ok(match read_project_entry(content)? {
         Some(entry) => vec![entry],
         None => vec!["src/Main.tnx".to_string(), "src/main.tnx".to_string()],
-    }
+    })
 }
 
 /// If `args` has a file, use that. Otherwise read tinox.toml → its
@@ -377,7 +358,9 @@ fn resolve_entry_file(args: &[String]) -> Option<String> {
         let toml = dir.join("tinox.toml");
         if toml.exists() {
             let content = build_cache::read_to_string(&toml).ok()?;
-            let candidates = entry_candidates(&content);
+            let candidates = entry_candidates(&content).map_err(|e| {
+                eprintln!("error: {}: {e}", toml.display());
+            }).ok()?;
             for entry in &candidates {
                 let candidate = dir.join(entry);
                 if candidate.exists() {
@@ -6298,7 +6281,7 @@ mod new_project_files_tests {
     #[test]
     fn toml_declares_entry_matching_the_scaffolded_file_name() {
         let (toml, _, _, _) = new_project_files("demo");
-        assert_eq!(read_project_entry(&toml), Some("src/Main.tnx".to_string()));
+        assert_eq!(read_project_entry(&toml).unwrap(), Some("src/Main.tnx".to_string()));
     }
 
     #[test]
@@ -6319,25 +6302,25 @@ mod read_project_entry_tests {
     #[test]
     fn entry_field_found() {
         let toml = "[package]\ncompiler = \"2.9.11\"\nname = \"foo\"\nentry = \"src/Main.tnx\"\noutput = \"foo\"\n";
-        assert_eq!(read_project_entry(toml), Some("src/Main.tnx".to_string()));
+        assert_eq!(read_project_entry(toml).unwrap(), Some("src/Main.tnx".to_string()));
     }
 
     #[test]
     fn no_entry_field_returns_none() {
         let toml = "[package]\ncompiler = \"2.9.11\"\nname = \"foo\"\noutput = \"foo\"\n";
-        assert_eq!(read_project_entry(toml), None);
+        assert_eq!(read_project_entry(toml).unwrap(), None);
     }
 
     #[test]
     fn entry_outside_package_section_ignored() {
         let toml = "[build]\nentry = \"not/this/one.tnx\"\n[package]\ncompiler = \"2.9.11\"\nname = \"foo\"\n";
-        assert_eq!(read_project_entry(toml), None);
+        assert_eq!(read_project_entry(toml).unwrap(), None);
     }
 
     #[test]
     fn entry_field_whitespace_tolerant() {
         let toml = "[package]\ncompiler = \"2.9.11\"\nentry=\"src/Main.tnx\"\n";
-        assert_eq!(read_project_entry(toml), Some("src/Main.tnx".to_string()));
+        assert_eq!(read_project_entry(toml).unwrap(), Some("src/Main.tnx".to_string()));
     }
 
     // The undeclared-entry default has to stay consistent with the naming
@@ -6349,7 +6332,7 @@ mod read_project_entry_tests {
     fn undeclared_entry_prefers_capital_main_then_lowercase() {
         let toml = "[package]\ncompiler = \"2.9.11\"\nname = \"foo\"\nversion = \"0.1.0\"\n";
         assert_eq!(
-            entry_candidates(toml),
+            entry_candidates(toml).unwrap(),
             vec!["src/Main.tnx".to_string(), "src/main.tnx".to_string()]
         );
     }
@@ -6358,7 +6341,7 @@ mod read_project_entry_tests {
     fn declared_entry_is_the_only_candidate() {
         // No silent fallback to a default when an explicit entry is wrong.
         let toml = "[package]\ncompiler = \"2.9.11\"\nname = \"foo\"\nentry = \"src/Cli.tnx\"\n";
-        assert_eq!(entry_candidates(toml), vec!["src/Cli.tnx".to_string()]);
+        assert_eq!(entry_candidates(toml).unwrap(), vec!["src/Cli.tnx".to_string()]);
     }
 }
 

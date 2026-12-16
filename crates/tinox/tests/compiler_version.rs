@@ -88,3 +88,38 @@ fn dependency_with_other_compiler_version_is_rejected() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("requires compiler version 0.0.1"), "{err}");
 }
+
+#[test]
+fn compiler_toml_syntax_is_consistent_across_commands() {
+    let dir = tmp("syntax");
+    project(&dir, "");
+    let entry = dir.join("src/Other/Main.tnx");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::rename(dir.join("src/Main.tnx"), entry).unwrap();
+    for (field, accepted) in [
+        (format!("compiler = \"{VERSION}\" # toolchain"), true),
+        (format!("compiler = '{VERSION}'"), true),
+        (format!("\"compiler\" = '{VERSION}' # pin"), true),
+        ("compiler = '0.0.1' # old".to_string(), false),
+        (format!("compiler = '{VERSION}#suffix'"), false),
+        ("compiler = 42 # private-comment".to_string(), false),
+        ("compiler = 'unterminated".to_string(), false),
+        (format!("compiler = '{VERSION}'\ncompiler = '{VERSION}'"), false),
+        (String::new(), false),
+    ] {
+        let manifest = format!(
+            "[package] # root\nname = 'cv'\nversion = '0.1.0'\nentry = 'src/Other/Main.tnx' # exact path\n{field}\n"
+        );
+        fs::write(dir.join("tinox.toml"), &manifest).unwrap();
+        for args in [&["install"][..], &["check"], &["build", "--force"]] {
+            let out = tinox(&dir, args);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), accepted, "{args:?} {field:?}: {err}");
+            if !accepted {
+                assert!(!err.contains("private-comment"), "{err}");
+                assert!(err.contains("tinox.toml") && err.contains("compiler"), "{args:?} {field:?}: {err}");
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
