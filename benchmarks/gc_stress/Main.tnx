@@ -199,7 +199,7 @@ class Main
         else if (w == "threads") { check = Main::threads(nthreads, scale) }
         else { throw "unknown WORKLOAD " + w }
         const wallMs = (tinox_clock_nanos() - started) / 1000000
-        println("workload=" + w + " scale=" + scale.toString() + " threads=" + nthreads.toString() + " wall_ms=" + wallMs.toString() + " collections=" + Debug::gcCollections().toString() + " lat_p50_us=" + lat.quantile(500).toString() + " lat_p99_us=" + lat.quantile(990).toString() + " lat_p999_us=" + lat.quantile(999).toString() + " lat_max_us=" + lat.maxUs.toString() + " check=" + check.toString())
+        println("workload=" + w + " scale=" + scale.toString() + " threads=" + nthreads.toString() + " wall_ms=" + wallMs.toString() + " collections=" + Debug::gcCollections().toString() + lat.summary() + " check=" + check.toString())
         return 0
     }
 }

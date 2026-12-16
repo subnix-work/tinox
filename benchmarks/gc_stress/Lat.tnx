@@ -1,4 +1,4 @@
-// Log2 histogram (microseconds) of per-batch latency, to report p50/p99/max of the stalls a mutator sees.
+// Nearest-rank intervals for per-batch mutator latency. Bucket zero holds only zero.
 class Lat
 {
     var buckets: List<Int64>
@@ -8,33 +8,67 @@ class Lat
     fnc create() -> Lat
     {
         var b: List<Int64> = []
-        for i in 0..40 { b.push(0) }
+        for i in 0..41 { b.push(0) }
         return Lat { buckets: b, maxUs: 0, total: 0 }
     }
 
     fn add(ns: Int64) -> Nothing
     {
+        if (ns < 0) { throw "negative latency" }
+        // Round up without overflowing at Int64.MAX.
         var us = ns / 1000
+        if (ns % 1000 != 0) { us = us + 1 }
         if (us > this.maxUs) { this.maxUs = us }
         var k = 0
-        while (us > 1 && k < 39) { us = us / 2
-            k = k + 1 }
+        while (us > 0 && k < 40)
+        {
+            us = us / 2
+            k = k + 1
+        }
         this.buckets[k] = this.buckets[k] + 1
         this.total = this.total + 1
     }
 
-    // Upper bound (us) of the bucket holding quantile q (0..1000 permille).
-    fn quantile(permille: Int64) -> Int64
+    fn bucket(permille: Int64) -> Int64
     {
-        const want = (this.total * permille + 999) / 1000
+        if (this.total == 0) { throw "empty latency histogram" }
+        if (permille < 0 || permille > 1000) { throw "invalid quantile" }
+        var want = (this.total * permille + 999) / 1000
+        if (want == 0) { want = 1 }
         var seen = 0
-        var k = 0
-        while (k < 40)
+        for k in 0..41
         {
             seen = seen + this.buckets[k]
-            if (seen >= want) { return 1 << k }
-            k = k + 1
+            if (seen >= want) { return k }
         }
-        return this.maxUs
+        throw "inconsistent latency histogram"
+    }
+
+    fn lower(permille: Int64) -> Int64
+    {
+        const k = this.bucket(permille)
+        if (k == 0) { return 0 }
+        return 1 << (k - 1)
+    }
+
+    // Inclusive upper bound in whole microseconds, capped by the observed maximum.
+    fn quantile(permille: Int64) -> Int64
+    {
+        const k = this.bucket(permille)
+        if (k == 40) { return this.maxUs }
+        const high = (1 << k) - 1
+        if (high > this.maxUs) { return this.maxUs }
+        return high
+    }
+
+    fn interval(name: String, permille: Int64) -> String
+    {
+        return " " + name + "_lo_us=" + this.lower(permille).toString() + " " + name + "_hi_us=" + this.quantile(permille).toString()
+    }
+
+    fn summary() -> String
+    {
+        if (this.total == 0) { return " lat_samples=0" }
+        return " lat_samples=" + this.total.toString() + this.interval("lat_p50", 500) + this.interval("lat_p99", 990) + this.interval("lat_p999", 999) + " lat_max_us=" + this.maxUs.toString()
     }
 }
