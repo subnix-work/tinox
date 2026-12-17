@@ -1,0 +1,22 @@
+8,668,476 (100.0%)  PROGRAM TOTALS
+Ir                  file:function
+1,689,079 (19.49%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/libc.so.6]
+1,397,978 (16.13%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
+1,392,105 (16.06%)  ???:tinox_string_join [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+1,228,872 (14.18%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
+1,044,000 (12.04%)  ???:tinox_int_to_string [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+  614,843 ( 7.09%)  /usr/src/debug/gc/bdwgc/extra/../thread_local_alloc.c:GC_malloc_kind [/usr/lib/libgc.so.1.5.6]
+  577,188 ( 6.66%)  ???:tinox_array_push [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+  222,087 ( 2.56%)  benchmarks/json_string/Main.tnx:Main_reportJoin [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+  144,540 ( 1.67%)  /usr/src/debug/glibc/glibc/elf/../sysdeps/x86_64/tls_get_addr.S:__tls_get_addr [/usr/lib/ld-linux-x86-64.so.2]
+  107,271 ( 1.24%)  /usr/src/debug/gc/bdwgc/extra/../allchblk.c:GC_allochblk_nth [/usr/lib/libgc.so.1.5.6]
+   60,060 ( 0.69%)  /usr/src/debug/gc/bdwgc/extra/../mallocx.c:GC_end_stubborn_change [/usr/lib/libgc.so.1.5.6]
+   49,526 ( 0.57%)  /usr/src/debug/gc/bdwgc/extra/../new_hblk.c:GC_build_fl [/usr/lib/libgc.so.1.5.6]
+   36,135 ( 0.42%)  /usr/src/debug/gc/bdwgc/extra/../malloc.c:GC_malloc [/usr/lib/libgc.so.1.5.6]
+   33,097 ( 0.38%)  /usr/src/debug/gc/bdwgc/extra/../allchblk.c:GC_allochblk [/usr/lib/libgc.so.1.5.6]
+-- Auto-annotated source: benchmarks/json_string/Main.tnx
+Ir              
+-- line 77 ----------------------------------------
+     .                   {
+     .                       s = s + o.id.toString() + ";" + o.customer + ";" + o.note + ";" + o.lines.len().toString() + "\n"
+     .                   }

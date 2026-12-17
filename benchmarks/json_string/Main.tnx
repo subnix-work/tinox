@@ -1,0 +1,209 @@
+// JSON and string processing benchmark (#820). One operation per process, chosen by BENCH_OP:
+//   serialize    Json::serialize of a deserialized Catalog (DTOs with a nested list)
+//   deserialize  Json::deserialize<Catalog> of the input text
+//   parse        Json::parse into a generic tree, then a full traversal
+//   concat       report text built with `+` on one growing string
+//   join         the same report built from a list of parts and join("")
+//   utf8         byte length, scalar count, code point sum and chars() over all text fields
+// BENCH_INPUT names the input file, BENCH_OUT the file that receives the last result for the
+// independent oracle. BENCH_ROUNDS timed rounds (after one warm-up) each run until BENCH_ROUND_MS
+// elapse. Per round it prints "round <iterations> <ms> <allocated bytes> <collections> <result bytes>";
+// "rss_setup"/"rss_peak" give VmHWM in KiB after setup and one operation, and at the end.
+import tinox.core.json
+import tinox.core.env
+import tinox.core.fs
+import tinox.core.debug
+import tinox.core.unicode
+import Catalog
+import Order
+import Line
+
+class Main
+{
+    fnc walk(v: JsonValue) -> Int64
+    {
+        if (v.isObject())
+        {
+            const m = v.asTable()
+            var sum: Int64 = 1
+            for key in m.keys()
+            {
+                sum = sum + key.len() + Main::walk(m.get(key))
+            }
+            return sum
+        }
+        if (v.isArray())
+        {
+            var sum: Int64 = 1
+            for item in v.asList()
+            {
+                sum = sum + Main::walk(item)
+            }
+            return sum
+        }
+        if (v.isString())
+        {
+            return 1 + v.getString().len()
+        }
+        if (v.isInt())
+        {
+            return 1 + v.getInt()
+        }
+        if (v.isBool())
+        {
+            return v.getBool() ? 3 : 2
+        }
+        return 1
+    }
+
+    fnc catalogSum(c: Catalog) -> Int64
+    {
+        var sum: Int64 = 0
+        for o in c.orders
+        {
+            sum = sum + o.id + o.customer.len() + o.note.len() + (o.paid ? 1 : 0)
+            for l in o.lines
+            {
+                sum = sum + l.qty + l.sku.len()
+            }
+        }
+        return sum
+    }
+
+    fnc reportConcat(c: Catalog) -> String
+    {
+        var s = ""
+        for o in c.orders
+        {
+            s = s + o.id.toString() + ";" + o.customer + ";" + o.note + ";" + o.lines.len().toString() + "\n"
+        }
+        return s
+    }
+
+    fnc reportJoin(c: Catalog) -> String
+    {
+        var parts: List<String> = []
+        for o in c.orders
+        {
+            parts.push(o.id.toString())
+            parts.push(";")
+            parts.push(o.customer)
+            parts.push(";")
+            parts.push(o.note)
+            parts.push(";")
+            parts.push(o.lines.len().toString())
+            parts.push("\n")
+        }
+        return parts.join("")
+    }
+
+    fnc allText(c: Catalog) -> String
+    {
+        var parts: List<String> = []
+        for o in c.orders
+        {
+            parts.push(o.customer)
+            parts.push(o.note)
+            for l in o.lines
+            {
+                parts.push(l.sku)
+            }
+        }
+        return parts.join("")
+    }
+
+    fnc utf8Stats(text: String) -> String
+    {
+        var cpSum: Int64 = 0
+        for cp in Unicode::codePoints(text)
+        {
+            cpSum = cpSum + cp
+        }
+        return text.len().toString() + " " + Unicode::codePointCount(text).toString() + " " + cpSum.toString() + " " + text.chars().len().toString()
+    }
+
+    // One unit of work; returns the result the oracle checks.
+    fnc once(op: String, text: String, catalog: Catalog, utf: String) -> String
+    {
+        if (op == "serialize")
+        {
+            return Json::serialize(catalog)
+        }
+        if (op == "deserialize")
+        {
+            const c: Catalog = Json::deserialize<Catalog>(text)
+            return Main::catalogSum(c).toString()
+        }
+        if (op == "parse")
+        {
+            return Main::walk(Json::parse(text)).toString()
+        }
+        if (op == "concat")
+        {
+            return Main::reportConcat(catalog)
+        }
+        if (op == "join")
+        {
+            return Main::reportJoin(catalog)
+        }
+        if (op == "utf8")
+        {
+            return Main::utf8Stats(utf)
+        }
+        throw "unknown BENCH_OP " + op
+    }
+
+    // Peak resident set size of this process in KiB (VmHWM), read from procfs.
+    fnc peakRssKib() -> Int64
+    {
+        for line in Fs::readFile("/proc/self/status").split("\n")
+        {
+            if (line.startsWith("VmHWM:"))
+            {
+                return line.substring(6, line.len()).trim().split(" ")[0].toInt()
+            }
+        }
+        throw "VmHWM missing from /proc/self/status"
+    }
+
+    fnc main() -> Int32
+    {
+        const op = Env::getVar("BENCH_OP")
+        const text = Fs::readFile(Env::getVar("BENCH_INPUT"))
+        const rounds = Env::getVar("BENCH_ROUNDS").toInt()
+        const roundMs = Env::getVar("BENCH_ROUND_MS").toInt()
+        const catalog: Catalog = Json::deserialize<Catalog>(text)
+        const utf = Main::allText(catalog)
+        var last = Main::once(op, text, catalog, utf)
+        Fs::writeFile(Env::getVar("BENCH_OUT"), last)
+        println("rss_setup " + Main::peakRssKib().toString())
+        for r in 0..(rounds + 1)
+        {
+            const a0 = Debug::gcAllocatedBytes()
+            const c0 = Debug::gcCollections()
+            const t0 = now()
+            var n: Int64 = 0
+            var size: Int64 = 0
+            var t1 = t0
+            while (t1 - t0 < roundMs)
+            {
+                last = Main::once(op, text, catalog, utf)
+                size = size + last.len()
+                n = n + 1
+                t1 = now()
+            }
+            const allocated = Debug::gcAllocatedBytes() - a0
+            const collections = Debug::gcCollections() - c0
+            if (r > 0)
+            {
+                println("round " + n.toString() + " " + (t1 - t0).toString() + " " + allocated.toString() + " " + collections.toString() + " " + size.toString())
+            }
+        }
+        println("rss_peak " + Main::peakRssKib().toString())
+        if (last.len() < 0)
+        {
+            println(last)
+        }
+        return 0
+    }
+}

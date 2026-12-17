@@ -1,0 +1,13 @@
+import tinox.core.json
+import Line
+
+@JsonSerializable
+class Order
+{
+    var id: Int64
+    var customer: String
+    var note: String
+    var total: Float64
+    var paid: Bool
+    var lines: List<Line>
+}

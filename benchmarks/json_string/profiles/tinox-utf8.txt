@@ -1,0 +1,17 @@
+180,666,589 (100.0%)  PROGRAM TOTALS
+Ir                   file:function
+44,305,472 (24.52%)  ???:local_allocate_small [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+26,656,849 (14.75%)  ???:local_scan [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+18,331,080 (10.15%)  ???:tinox_utf8_scalar_width [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+13,988,274 ( 7.74%)  ???:tinox_string_chars [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+11,936,922 ( 6.61%)  ???:tinox_unicode_require_valid [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+11,936,892 ( 6.61%)  ???:tinoxUtf8Invalid [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 9,877,896 ( 5.47%)  ???:mark_drain [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 9,560,045 ( 5.29%)  ???:span_mark [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 9,011,277 ( 4.99%)  ???:tinoxUtf8CodePoints [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 8,619,470 ( 4.77%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
+ 6,840,456 ( 3.79%)  ???:local_allocate_trace.constprop.1 [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 6,155,979 ( 3.41%)  ???:tinoxUtf8Count [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 2,403,667 ( 1.33%)  ???:local_collect_from [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+The following files chosen for auto-annotation could not be found:
+  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S

@@ -1,0 +1,22 @@
+14,263,739,503 (100.0%)  PROGRAM TOTALS
+Ir                      file:function
+5,839,720,851 (40.94%)  /usr/src/debug/gc/bdwgc/extra/../mark.c:GC_mark_from.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
+2,981,363,780 (20.90%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
+2,805,485,088 (19.67%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/libc.so.6]
+1,518,841,301 (10.65%)  /usr/src/debug/gc/bdwgc/./include/private/gc_pmark.h:GC_push_contents_hdr.isra.0 [/usr/lib/libgc.so.1.5.6]
+  222,910,365 ( 1.56%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
+  167,151,668 ( 1.17%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:GC_header_cache_miss.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
+   92,463,046 ( 0.65%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:GC_start_reclaim.lto_priv.0
+   73,336,971 ( 0.51%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:GC_apply_to_all_blocks [/usr/lib/libgc.so.1.5.6]
+   65,105,909 ( 0.46%)  /usr/src/debug/gc/bdwgc/extra/../reclaim.c:GC_start_reclaim.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
+   63,813,548 ( 0.45%)  /usr/include/bits/string_fortified.h:GC_clear_hdr_marks
+   49,591,095 ( 0.35%)  /usr/src/debug/gc/bdwgc/extra/../allchblk.c:GC_allochblk_nth [/usr/lib/libgc.so.1.5.6]
+   47,834,929 ( 0.34%)  /usr/src/debug/gc/bdwgc/extra/../blacklst.c:GC_promote_black_lists [/usr/lib/libgc.so.1.5.6]
+   38,869,531 ( 0.27%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:GC_next_block.constprop.0 [/usr/lib/libgc.so.1.5.6]
+   25,511,810 ( 0.18%)  /usr/src/debug/gc/bdwgc/extra/../mark.c:GC_clear_hdr_marks [/usr/lib/libgc.so.1.5.6]
+   19,709,303 ( 0.14%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:GC_mark_some
+   19,308,981 ( 0.14%)  /usr/src/debug/gc/bdwgc/extra/../mark.c:GC_mark_some [/usr/lib/libgc.so.1.5.6]
+   18,669,200 ( 0.13%)  /usr/include/bits/string_fortified.h:GC_mark_from.lto_priv.0
+   16,598,780 ( 0.12%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:clear_marks_for_block
+   16,495,379 ( 0.12%)  /usr/src/debug/gc/bdwgc/extra/../allchblk.c:GC_allochblk [/usr/lib/libgc.so.1.5.6]
+   15,960,754 ( 0.11%)  /usr/src/debug/gc/bdwgc/extra/../mark.c:GC_mark_local.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
