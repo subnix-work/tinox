@@ -83,18 +83,24 @@ namespace tinox.core.fs
             deleteFile(path)
         }
 
+        // Bounded binary copy (the tryCopyFile operation). A missing or unreadable
+        // source throws IoError instead of producing an empty destination (#807).
         @Throws(IoError)
         fn copyFile(src: String, dest: String) -> Nothing
         {
-            const content: String = Fs::readFile(src)
-            Fs::writeFile(dest, content)
+            const data: List<String> = fsCopyOutcome(src, dest)
+            if (data[0] != "0") { throw IoError { message: IoResult<Bool>::fail(data).failure().message() } }
         }
 
+        // Copy, then delete the source. The source is deleted only after the copy
+        // succeeded, so a failed copy throws and leaves the source in place (#807).
+        // Works across devices, unlike tryMoveFile's atomic rename.
         @Throws(IoError)
         fn moveFile(src: String, dest: String) -> Nothing
         {
             Fs::copyFile(src, dest)
-            Fs::deleteFile(src)
+            const removed: List<String> = fsMutateOutcome(src, "", 0)
+            if (removed[0] != "0") { throw IoError { message: IoResult<Bool>::fail(removed).failure().message() } }
         }
 
         fn listDirectory(path: String) -> List<String>

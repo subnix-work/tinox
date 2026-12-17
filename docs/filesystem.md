@@ -3,8 +3,10 @@
 The current workspace's `tinox.core.fs` adds these APIs. Published package
 version documentation remains an immutable description of that version.
 These APIs use POSIX filesystem operations directly; no path passes through
-a shell. Existing `readFile`, `appendFile`, `copyFile`, `moveFile`, and
-`listDirectory` contracts are unchanged. Use `rename` for atomic moves.
+a shell. Existing `readFile`, `appendFile` and `listDirectory` contracts are
+unchanged. `copyFile` and `moveFile` throw `IoError` for a missing or
+unreadable source, and `moveFile` deletes the source only after a successful
+copy (#807). Use `rename` for atomic moves.
 
 | API | Contract |
 | --- | --- |

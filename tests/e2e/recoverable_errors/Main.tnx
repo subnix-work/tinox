@@ -1,0 +1,111 @@
+// #807: recoverable results distinguish missing from empty files, invalid numbers from zero, and
+// invalid patterns from no match from an empty match; nothing here terminates the process.
+// expect: empty file: ok ""
+// expect: missing file: failed
+// expect: legacy readFile: "" and ""
+// expect: copy missing source: IoError, destination exists=false
+// expect: move to missing dir: IoError, source untouched=true
+// expect: move: dest=payload source exists=false
+// expect: parseInt 0: ok 0
+// expect: parseInt abc: invalid Int64: "abc"
+// expect: parseInt overflow: err
+// expect: parseInt or default: -1
+// expect: parseFloat 2.5: ok 2.5
+// expect: parseFloat 1e999: err
+// expect: find no match: none
+// expect: find empty match: some ""
+// expect: find match: some "42"
+// expect: legacy findFirst: "" and ""
+// expect: invalid pattern: RegexError
+// expect: still running
+import tinox.core.fs
+import tinox.core.io
+import tinox.core.string
+import tinox.core.regex
+import tinox.core.result
+import tinox.core.option
+
+class Main
+{
+    fnc fs(dir: String) -> Nothing
+    {
+        Fs::writeFile(dir + "/empty.txt", "")
+        const empty = Fs::tryReadFile(dir + "/empty.txt")
+        println("empty file: " + (if (empty.isOk()) { "ok \"" + empty.unwrap() + "\"" } else { "failed" }))
+        const missing = Fs::tryReadFile(dir + "/missing.txt")
+        println("missing file: " + (if (missing.isErr()) { "failed" } else { "ok" }))
+        println("legacy readFile: \"" + Fs::readFile(dir + "/empty.txt") + "\" and \"" + Fs::readFile(dir + "/missing.txt") + "\"")
+
+        try
+        {
+            Fs::copyFile(dir + "/missing.txt", dir + "/copy.txt")
+            println("copy missing source: no error")
+        }
+        catch (e: IoError)
+        {
+            println("copy missing source: IoError, destination exists=" + File::exists(dir + "/copy.txt").toString())
+        }
+
+        Fs::writeFile(dir + "/keep.txt", "keep")
+        try
+        {
+            Fs::moveFile(dir + "/keep.txt", dir + "/no-such-dir/target.txt")
+            println("move missing target dir: no error")
+        }
+        catch (e: IoError)
+        {
+            println("move to missing dir: IoError, source untouched=" + (Fs::readFile(dir + "/keep.txt") == "keep").toString())
+        }
+
+        Fs::writeFile(dir + "/a.txt", "payload")
+        Fs::moveFile(dir + "/a.txt", dir + "/b.txt")
+        println("move: dest=" + Fs::readFile(dir + "/b.txt") + " source exists=" + File::exists(dir + "/a.txt").toString())
+    }
+
+    fnc numbers() -> Nothing
+    {
+        const zero = Strings::parseInt("0")
+        println("parseInt 0: " + (if (zero.isOk()) { "ok " + zero.unwrap().toString() } else { "err" }))
+        const bad = Strings::parseInt("abc")
+        println("parseInt abc: " + bad.getError())
+        println("parseInt overflow: " + (if (Strings::parseInt("99999999999999999999").isErr()) { "err" } else { "ok" }))
+        println("parseInt or default: " + Strings::parseInt("").unwrapOr(-1).toString())
+        const f = Strings::parseFloat("2.5")
+        println("parseFloat 2.5: " + (if (f.isOk()) { "ok " + f.unwrap().toString() } else { "err" }))
+        println("parseFloat 1e999: " + (if (Strings::parseFloat("1e999").isErr()) { "err" } else { "ok" }))
+    }
+
+    fnc show(o: Option<String>) -> String
+    {
+        return if (o.isSome()) { "some \"" + o.unwrap() + "\"" } else { "none" }
+    }
+
+    fnc regex() -> Nothing
+    {
+        println("find no match: " + Main::show(Regex::find("[0-9]+", "abc")))
+        println("find empty match: " + Main::show(Regex::find("x*", "abc")))
+        println("find match: " + Main::show(Regex::find("[0-9]+", "ab42c")))
+        println("legacy findFirst: \"" + Regex::findFirst("[0-9]+", "abc") + "\" and \"" + Regex::findFirst("x*", "abc") + "\"")
+        try
+        {
+            Regex::find("(unclosed", "text")
+            println("invalid pattern: no error")
+        }
+        catch (e: RegexError)
+        {
+            println("invalid pattern: RegexError")
+        }
+    }
+
+    fnc main() -> Int32
+    {
+        const dir = "/tmp/tinox_e2e_recoverable_errors"
+        Fs::createDirectories(dir)
+        Main::fs(dir)
+        Main::numbers()
+        Main::regex()
+        Fs::deleteDirectoryRecursive(dir)
+        println("still running")
+        return 0
+    }
+}
