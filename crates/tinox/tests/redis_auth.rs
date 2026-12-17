@@ -1,18 +1,11 @@
 //! Issue #545: AUTH for RedisClient/RedisPool against a real password-protected redis-server.
 #![cfg(unix)]
 
+mod redis_common;
+
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
-
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use std::process::{Command, Stdio};
 
 const MAIN: &str = r#"import tinox.core.redis
 
@@ -61,19 +54,11 @@ fn auth_works_against_a_password_protected_redis() {
         return;
     }
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let server = Command::new("redis-server")
-        .args(["--port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1", "--requirepass", "s3cret"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn redis-server");
-    let _guard = Server(server);
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let _guard = redis_common::start(
+        port,
+        Command::new("redis-server")
+            .args(["--port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1", "--requirepass", "s3cret"]),
+    );
     // An ACL user, created with an independent client (redis-cli).
     let acl = Command::new("redis-cli")
         .args(["-p", &port.to_string(), "-a", "s3cret", "ACL", "SETUSER", "alice", "on", ">alicepw", "~*", "+@all"])
@@ -138,23 +123,15 @@ fn tls_connections_verify_certificates_and_work_when_opted_out() {
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let server = Command::new("redis-server")
-        .args(["--port", "0", "--tls-port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1", "--requirepass", "s3cret", "--tls-auth-clients", "no"])
-        .arg("--tls-cert-file")
-        .arg(root.join("tests/fixtures/tls/selfsigned_cert.pem"))
-        .arg("--tls-key-file")
-        .arg(root.join("tests/fixtures/tls/selfsigned_key.pem"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn redis-server");
-    let _guard = Server(server);
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let _guard = redis_common::start(
+        port,
+        Command::new("redis-server")
+            .args(["--port", "0", "--tls-port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1", "--requirepass", "s3cret", "--tls-auth-clients", "no"])
+            .arg("--tls-cert-file")
+            .arg(root.join("tests/fixtures/tls/selfsigned_cert.pem"))
+            .arg("--tls-key-file")
+            .arg(root.join("tests/fixtures/tls/selfsigned_key.pem")),
+    );
     let dir = std::env::temp_dir().join(format!("tinox-redis-tls-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

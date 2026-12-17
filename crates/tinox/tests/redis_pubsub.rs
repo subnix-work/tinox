@@ -1,18 +1,11 @@
 //! Issue #546: RedisSubscriber (separate Pub/Sub connection) against a real redis-server.
 #![cfg(unix)]
 
+mod redis_common;
+
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
-
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use std::process::{Command, Stdio};
 
 const MAIN: &str = r#"import tinox.core.redis
 
@@ -91,19 +84,11 @@ fn subscriber_orders_unsubscribes_reconnects_and_wakes_on_close() {
         return;
     }
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let server = Command::new("redis-server")
-        .args(["--port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn redis-server");
-    let _guard = Server(server);
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let _guard = redis_common::start(
+        port,
+        Command::new("redis-server")
+            .args(["--port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1"]),
+    );
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let dir = std::env::temp_dir().join(format!("tinox-redis-pubsub-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
