@@ -28,7 +28,7 @@ fi
 # leaves behind before the failing final link step.
 "$TINOX_BIN" install >/dev/null
 rm -f driver_out.ll driver_out.o driver_out_runtime.o
-"$TINOX_BIN" build Main.tnx -o driver_out >/dev/null 2>&1 || true
+TINOX_GC=boehm "$TINOX_BIN" build Main.tnx -o driver_out >/dev/null 2>&1 || true
 if [ ! -f driver_out.ll ]; then
     echo "tinox build did not produce driver_out.ll — compile error in Main.tnx/Amqp10Driver.tnx?" >&2
     "$TINOX_BIN" build Main.tnx -o driver_out

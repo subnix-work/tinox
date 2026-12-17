@@ -54,3 +54,14 @@ jobs:
 
       - name: make ${{ matrix.target }}
         run: make ${{ matrix.target }}
+
+      # #817: the campaign report (status per target, runs, seed version, artifact names and
+      # hashes) is the release evidence. Artifact inputs stay out of it; triage them privately
+      # (SECURITY.md).
+      - name: Keep the fuzz campaign report
+        if: matrix.target == 'fuzz' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-report-${{ github.sha }}
+          path: fuzz/report.json
+          if-no-files-found: error

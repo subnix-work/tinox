@@ -1,0 +1,14 @@
+{
+ "comment": "Owned fuzz targets (#817). Every mandatory target must reach status clean or resource-limit for a campaign to pass; see fuzz/run.py.",
+ "targets": [
+  {"name": "json", "mandatory": true, "covers": "runtime.c jsonParse"},
+  {"name": "zip", "mandatory": true, "covers": "runtime.c ZIP reader"},
+  {"name": "hpack", "mandatory": true, "covers": "tinox.core.hpack Hpack::decode"},
+  {"name": "amqp091", "mandatory": true, "covers": "tinox.core.amqp091 Amqp091::readFrame"},
+  {"name": "amqp10", "mandatory": true, "covers": "tinox.core.amqp10 Amqp10::readFrame"},
+  {"name": "http2", "mandatory": true, "covers": "tinox.core.http2_server Http2Server::readFrame"},
+  {"name": "msgpack", "mandatory": true, "covers": "tinox.core.msgpack Msgpack::decode"},
+  {"name": "http1", "mandatory": true, "covers": "runtime.c HTTP/1 framing helpers"},
+  {"name": "websocket", "binary": "ws_fuzzer", "mandatory": true, "covers": "tinox.core.websocket Ws::readMessageGeneric"}
+ ]
+}
