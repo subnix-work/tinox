@@ -1,0 +1,75 @@
+import tinox.core.db
+import tinox.core.amqp091
+import Credit
+
+// The idempotent workload behind both consumers (#826). One message is one credit:
+//
+//   body "<account> <amount>"   amount > 0: applied once per message-id, durably
+//   body "<account> flaky"      fails its first attempt in this process, then applies 1
+//   body "<account> slow"       sleeps 1500 ms, then applies 1 (in-flight work for shutdown tests)
+//   anything else               a permanent failure: retried, then dead-lettered (@MessageFailure)
+//
+// A message whose message-id is already in `credits` is a duplicate: acknowledged, not applied
+// again. Two consumers can race on the same id; the unique key rejects the second insert, that
+// attempt fails and its retry finds the row. So every logical credit is applied exactly once even
+// though delivery is at-least-once.
+@ApplicationComponent
+@Synchronized
+class Ledger
+{
+    private var started: Bool = false
+    private var attempts: Map<String, Int64>
+    private var inFlight: Int64 = 0
+    private var maxInFlight: Int64 = 0
+    private var applied: Int64 = 0
+    private var duplicates: Int64 = 0
+    private var failures: Int64 = 0
+
+    private fn ensure() -> Nothing
+    {
+        if (!this.started)
+        {
+            this.attempts = Map::new()
+            this.started = true
+        }
+    }
+
+    fn enter() -> Nothing
+    {
+        this.inFlight = this.inFlight + 1
+        if (this.inFlight > this.maxInFlight)
+        {
+            this.maxInFlight = this.inFlight
+        }
+    }
+
+    fn leave(outcome: String) -> Nothing
+    {
+        this.inFlight = this.inFlight - 1
+        if (outcome == "applied") { this.applied = this.applied + 1 }
+        if (outcome == "duplicate") { this.duplicates = this.duplicates + 1 }
+        if (outcome == "failed") { this.failures = this.failures + 1 }
+    }
+
+    // Counts attempts of one message-id in this process.
+    fn attempt(id: String) -> Int64
+    {
+        this.ensure()
+        const n = this.attempts.contains(id) ? this.attempts.get(id) + 1 : 1
+        this.attempts[id] = n
+        return n
+    }
+
+    fn stats() -> String
+    {
+        return "applied=" + this.applied.toString() + " duplicates=" + this.duplicates.toString() +
+            " failures=" + this.failures.toString() + " inFlight=" + this.inFlight.toString() +
+            " maxInFlight=" + this.maxInFlight.toString()
+    }
+
+    @OnStop
+    fn stop() -> Nothing
+    {
+        println("stopped " + this.stats())
+    }
+}

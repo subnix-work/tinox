@@ -1,0 +1,18 @@
+// Idempotent RabbitMQ + PostgreSQL reference workload (#826): see README.md.
+import CreditsA
+import CreditsB
+
+@Service(30000, 10000)
+class Main
+{
+    fnc main() -> Int32
+    {
+        while (!serviceIsReady())
+        {
+            sleep(20)
+        }
+        println("ready")
+        serviceAwaitShutdown()
+        return 0
+    }
+}

@@ -1,0 +1,20 @@
+import tinox.core.db
+import Credit
+
+// Applies a credit in its own transaction (#826). Returns false when the message-id was already
+// applied (a duplicate). A concurrent insert of the same id fails on the unique key and throws, so
+// the caller's retry sees the committed row.
+@ApplicationComponent
+class CreditService
+{
+    @Transactional
+    fn apply(messageId: String, account: String, amount: Int64) -> Bool
+    {
+        if (DB::of(Credit).filter(c => c.messageId == messageId).count() > 0)
+        {
+            return false
+        }
+        DB::of(Credit).save(Credit { id: 0, messageId: messageId, account: account, amount: amount })
+        return true
+    }
+}

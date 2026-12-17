@@ -1,0 +1,22 @@
+[package]
+compiler = "2.9.11"
+name = "reference_amqp_ledger"
+version = "0.1.0"
+description = "Idempotent RabbitMQ + PostgreSQL reference workload (#826)"
+
+# Test-only credentials for a disposable local PostgreSQL (see README.md).
+[database]
+driver = "postgres"
+url = "postgres://tinox:tinox@127.0.0.1:5432/ledger"
+pool = 4
+migrate_on_startup = true
+
+[[dependencies]]
+group = "tinox.core"
+artifactId = "amqp091"
+version = "1.4.12"
+
+[[dependencies]]
+group = "tinox.core"
+artifactId = "db"
+version = "1.2.14"
