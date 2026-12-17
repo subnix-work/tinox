@@ -4,7 +4,7 @@
 
 ## Reproduce
 
-Use the repository revision containing these fixtures on Linux x86-64. The reference host has Docker Engine with cgroup v2, readable host /proc and /sys/fs/cgroup, a local Docker socket, logical CPUs 2 through 9 available, glibc, taskset, ldd and the Tinox build prerequisites including LLVM and libpq. Use Go 1.27.5, Python 3.14.10 and Tinox 2.9.11. The recorded compiler source is d7c4d82b. The benchmark change only adds fixtures and a test target invocation. The runner checks the Go version and compares Tinox's resolved lock to dependencies.lock. Go uses go.mod and go.sum with module edits disabled. The PostgreSQL 17.5 Alpine image is pinned by digest in run.py. The Docker host must allow image builds and loopback port publishing.
+Use the repository revision containing these fixtures on Linux x86-64. The reference host has Docker Engine with cgroup v2, readable host /proc and /sys/fs/cgroup, a local Docker socket, logical CPUs 2 through 9 available, glibc, taskset, ldd and the Tinox build prerequisites including LLVM and libpq. Use Go 1.27.5, Rust 1.100.1 (`rustc`, `cargo`), Python 3.14.10 and Tinox 2.9.11. The recorded compiler source is d7c4d82b. The benchmark change only adds fixtures and a test target invocation. The runner checks the Go and Rust versions, builds Rust with `cargo build --release --locked` against the committed `rust/Cargo.lock`, and compares Tinox's resolved lock to dependencies.lock. Go uses go.mod and go.sum with module edits disabled. The PostgreSQL 17.5 Alpine image is pinned by digest in run.py. The Docker host must allow image builds and loopback port publishing.
 
 From the repository root run
 
@@ -12,6 +12,7 @@ From the repository root run
 cargo build --release --bin tinox
 cd benchmarks/cross_stack
 (cd go && go test ./... && go vet ./...)
+(cd rust && cargo build --release --locked)
 python3 -m unittest report_test
 python3 run.py --check-only
 python3 run.py --out local-run
@@ -40,6 +41,25 @@ The measured domain consists of HTTP/1.1 requests with keep-alive, positive deci
 Both implementations use the same parameterized SQL against `items(id bigint PRIMARY KEY, value bigint NOT NULL)`. Each database request executes one statement in its own explicit transaction under PostgreSQL's default isolation. Missing rows and duplicate insertions commit without changing state. Tinox uses an injected store with `@Transactional` and eight blocking workers. Go uses net/http and pgx transactions. Both pools have a limit of eight connections. These tests establish committed state for the specified requests. They do not measure isolation anomalies or rollback under injected faults.
 
 Before either implementation is timed, a separate Python client checks boundary values −1, 0, 1, 1000 and 1001, missing rows, creation, duplicates, retrieval, update and deletion. It checks status, JSON media type and content, requires persistent responses and compares the entire sorted table through psql after each database request. During load the client validates status and the expected numeric value on every received response.
+
+## Rust fixture (#823) and how it differs
+
+`rust/` implements the same contract with axum 0.8.9 (hyper 1.13.1, HTTP/1.1 only), tokio 1.54.2, serde_json 1.0.157 and tokio-postgres 0.7.19 behind a deadpool-postgres 0.14.2 pool of eight connections. Dependency versions are pinned by `rust/Cargo.lock`. The same black-box client and psql state comparison gate it (`python3 run.py --check-only` prints `rust contract passed`) before any timing. `--stacks tinox,go,rust` selects a subset for a run. Older result directories without a `stacks` field are read as Tinox and Go only.
+
+Differences that matter before comparing numbers:
+
+| Aspect | Tinox | Go | Rust |
+| --- | --- | --- | --- |
+| HTTP server | epoll workers from the runtime | net/http, goroutine per connection | hyper on a tokio multi-thread runtime |
+| Threads seen | runtime limits from cgroup/affinity | GOMAXPROCS from the cpuset (2) | tokio workers = available parallelism (2) |
+| DB access | eight blocking workers, `@Transactional` | pgx transactions, async | tokio-postgres transactions, async, `prepare_cached` per connection |
+| Statement caching | driver default | pgx default (statement cache) | explicit per-connection prepared statement cache |
+| Build | `tinox build --release` | static, `-s -w`, CGO off | `--release`, fat LTO, one codegen unit, `panic = "abort"`, stripped |
+| Linking in the image | dynamic glibc, libraries and loader copied | static | dynamic glibc, libraries and loader copied like Tinox |
+| `/validate` body | ignores unknown fields | ignores unknown fields | ignores unknown fields; non-integer `value` is 422 like Go |
+| Response bytes | `{"value":n}` | `{"value":n}\n` | `{"value":n}` (equal as decoded JSON) |
+
+All three run one statement per explicit transaction, a missing row commits and answers 404/409, and any database error answers 500. None of them retries.
 
 ## Resource budget and schedule
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build both services, check their contracts, then sample each in isolation."""
+"""Build the services, check their contracts, then sample each in isolation."""
 import argparse
 import contextlib
 import gzip
@@ -22,7 +22,10 @@ COMPILER = REPO / "target/release/tinox"
 PG = "postgres@sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa"
 APP = ["--cpuset-cpus=2,3", "--cpus=2", "--memory=256m", "--memory-swap=256m"]
 DB = ["--cpuset-cpus=4,5", "--cpus=2", "--memory=512m", "--memory-swap=512m"]
-STACKS = ["tinox", "go"]
+STACKS = ["tinox", "go", "rust"]
+# Committed result directories from before the Rust fixture (#823) only measured these two.
+LEGACY_STACKS = ["tinox", "go"]
+RUST = "rustc 1.100.1"
 SCHEMA = "CREATE TABLE items (id bigint PRIMARY KEY, value bigint NOT NULL)"
 SEED = "TRUNCATE items; INSERT INTO items SELECT i,1 FROM generate_series(1,1024) i"
 
@@ -38,6 +41,8 @@ def docker(*args):
 def compile_services(work):
     if not re.match(r"go version go1\.27\.5[ -]", run("go", "version")):
         raise RuntimeError("The reference build uses Go 1.27.5")
+    if not run("rustc", "--version").startswith(RUST + " "):
+        raise RuntimeError("The reference build uses " + RUST)
     for stack in STACKS:
         (work / stack).mkdir()
     project = work / "project"
@@ -51,12 +56,15 @@ def compile_services(work):
     for name, source in [("go/app", "."), ("load", "./load")]:
         run("go", "build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o",
             work / name, source, cwd=HERE / "go", env=dict(os.environ, CGO_ENABLED="0"))
+    run("cargo", "build", "--release", "--locked", "--target-dir", work / "rust-target", cwd=HERE / "rust")
+    shutil.copyfile(work / "rust-target/release/app", work / "rust/app")
+    (work / "rust/app").chmod(0o755)
 
 
 def package(work, stack, tag):
     root = work / stack
     entry = ["/bin/app"]
-    if stack == "tinox":
+    if stack != "go":  # Tinox and Rust link glibc dynamically; ship the resolved libraries.
         linked = run("ldd", root / "app")
         if "not found" in linked:
             raise RuntimeError(linked)
@@ -184,14 +192,14 @@ def schedule(rates, pilot, peak=False):
     return [("cold", rates[0], 1), ("sustained", rates[0], 20)] + [("sweep", r, 3) for r in rates]
 
 
-def measure(work, output, net, tags, db, meta, pilot, peak):
+def measure(work, output, net, tags, db, meta, pilot, peak, stacks):
     grid = PEAK if peak else PILOT if pilot else RATES
     output.mkdir(parents=True, exist_ok=False)
     (output / "environment.json").write_text(json.dumps(meta, indent=2) + "\n")
     with (output / "runs.jsonl").open("w") as records:
         for iteration in (1, 2):
             for kind, rates in grid.items():
-                for stack in (STACKS if iteration == 1 else reversed(STACKS)):
+                for stack in (stacks if iteration == 1 else list(reversed(stacks))):
                     sql(db, SEED)
                     with service(net, tags[stack]) as (name, port, ready):
                         for phase, rate, seconds in schedule(rates, pilot, peak):
@@ -210,13 +218,14 @@ def measure(work, output, net, tags, db, meta, pilot, peak):
                                 print(json.dumps(row), file=records, flush=True)
 
 
-def suite(work, output, check_only, pilot, peak):
+def suite(work, output, check_only, pilot, peak, stacks=STACKS):
     if not check_only and output.exists():
         raise FileExistsError(f"Choose an unused output path, {output} already exists")
     compile_services(work)
     net = "tinox-707-" + uuid.uuid4().hex[:12]
-    tags = {s: net + "-" + s for s in STACKS}
-    meta = {"images": {}, "platform": platform.platform(), "go": run("go", "version"),
+    tags = {s: net + "-" + s for s in stacks}
+    meta = {"images": {}, "stacks": stacks, "platform": platform.platform(), "go": run("go", "version"),
+            "rust": run("rustc", "--version"),
             "tinox": run(COMPILER, "--version"), "revision": run("git", "rev-parse", "HEAD"),
             "cpu": re.search(r"model name\s+: (.*)", Path("/proc/cpuinfo").read_text())[1],
             "pilot": pilot, "peak": peak, "python": platform.python_version(),
@@ -224,6 +233,7 @@ def suite(work, output, check_only, pilot, peak):
             "source_sha256": {str(p.relative_to(HERE)): hashlib.sha256(p.read_bytes()).hexdigest()
                               for p in sorted([HERE / "run.py", HERE / "dependencies.lock",
                                                *HERE.glob("go/**/*.go"), *HERE.glob("go/go.*"),
+                                               *HERE.glob("rust/src/*.rs"), *HERE.glob("rust/Cargo.*"),
                                                *HERE.glob("tinox/src/*.tnx"), HERE / "tinox/tinox.toml"])},
             "load_sha256": hashlib.sha256((work / "load").read_bytes()).hexdigest(),
             "docker": docker("version", "-f", "{{.Server.Version}}"), "postgres": PG,
@@ -249,7 +259,7 @@ def suite(work, output, check_only, pilot, peak):
                     print(stack, "contract passed", flush=True)
                     meta["contracts"][stack] = "passed"
             if not check_only:
-                measure(work, output, net, tags, db, meta, pilot, peak)
+                measure(work, output, net, tags, db, meta, pilot, peak, stacks)
 
 
 if __name__ == "__main__":
@@ -259,6 +269,10 @@ if __name__ == "__main__":
     group.add_argument("--pilot", action="store_true")
     group.add_argument("--peak", action="store_true")
     parser.add_argument("--out", type=Path, default=Path("local-run"))
+    parser.add_argument("--stacks", default=",".join(STACKS), help="comma-separated subset of " + ",".join(STACKS))
     args = parser.parse_args()
+    stacks = args.stacks.split(",")
+    if not stacks or any(s not in STACKS for s in stacks) or len(set(stacks)) != len(stacks):
+        parser.error("--stacks must name distinct members of " + ",".join(STACKS))
     with tempfile.TemporaryDirectory() as tmp:
-        suite(Path(tmp), args.out, args.check_only, args.pilot, args.peak)
+        suite(Path(tmp), args.out, args.check_only, args.pilot, args.peak, stacks)
