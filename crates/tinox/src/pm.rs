@@ -403,11 +403,24 @@ fn lock_entry_for<'a>(lock: &'a TinoxLock, dep: &Dependency) -> Option<&'a LockE
     })
 }
 
-fn upsert_lock_entry(lock: &mut TinoxLock, entry: LockEntry) {
-    lock.dependencies.retain(|e| {
-        !(e.group == entry.group && e.artifact_id == entry.artifact_id && e.version == entry.version)
+/// Records `entry`, keeping an existing pin for the same coordinate in its position (issue #809:
+/// re-pinning an unchanged dependency, e.g. after a clean-cache download, must leave tinox.lock
+/// byte-identical). Returns whether the lock changed.
+fn upsert_lock_entry(lock: &mut TinoxLock, entry: LockEntry) -> bool {
+    let existing = lock.dependencies.iter_mut().find(|e| {
+        e.group == entry.group && e.artifact_id == entry.artifact_id && e.version == entry.version
     });
-    lock.dependencies.push(entry);
+    match existing {
+        Some(e) if e.url == entry.url && e.sha256 == entry.sha256 => false,
+        Some(e) => {
+            *e = entry;
+            true
+        }
+        None => {
+            lock.dependencies.push(entry);
+            true
+        }
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1411,6 +1424,42 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
         .map_err(|e| format!("Cannot extract zip: {}", e))
 }
 
+/// `tinox install --frozen` (issue #809): every dependency reached, direct or transitive, must
+/// already be pinned in tinox.lock for the same download URL, and a manifest checksum must agree
+/// with the pin. A cached copy whose recorded archive hash differs from the pin is rejected rather
+/// than trusted. The download path then verifies the archive against the pin as usual.
+fn check_frozen_pin(root: &Path, dep: &Dependency, effective_url: &str, lock: &TinoxLock) -> Result<(), String> {
+    let coordinate = format!("{}:{}:{}", dep.group, dep.artifact_id, dep.version);
+    let entry = lock_entry_for(lock, dep).ok_or_else(|| {
+        format!("--frozen: {coordinate} is not pinned in tinox.lock (missing pin); run `tinox install` without --frozen to refresh the lock intentionally")
+    })?;
+    if entry.url != effective_url {
+        return Err(format!(
+            "--frozen: the download URL of {coordinate} changed: tinox.lock pins {}, the manifest now resolves to {effective_url}; refresh the lock with `tinox install --update`",
+            entry.url
+        ));
+    }
+    if let Some(declared) = &dep.sha256 {
+        if !declared.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "--frozen: {coordinate} declares sha256 {declared} in tinox.toml, but tinox.lock pins {} (stale pin); refresh the lock with `tinox install --update`",
+                entry.sha256
+            ));
+        }
+    }
+    let sidecar = resolved_install_dir(root, dep)?.join(ARCHIVE_SHA256_FILE);
+    if let Ok(recorded) = fs::read_to_string(&sidecar) {
+        if !recorded.trim().eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "--frozen: the cached copy of {coordinate} was downloaded from an archive with sha256 {}, but tinox.lock pins {} (checksum mismatch); remove the cached copy or refresh the lock intentionally",
+                recorded.trim(),
+                entry.sha256
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Installs `dep`, then — if its own install directory contains a
 /// `tinox.toml` declaring further dependencies — recursively installs
 /// those too (#157). Flat resolution: transitive dependencies land in
@@ -1448,6 +1497,7 @@ fn install_dep_transitively(
     owning_manifest: &TinoxManifest,
     lock: &mut TinoxLock,
     update: bool,
+    frozen: bool,
     visited: &mut HashSet<(String, String, String)>,
     lock_changed: &mut bool,
     overrides: &[ResolvedOverride],
@@ -1475,7 +1525,7 @@ fn install_dep_transitively(
             };
             let (mut ok, mut fail) = (1, 0);
             for child in &sub.dependencies {
-                let (child_ok, child_fail) = install_dep_transitively(root, child, &sub, lock, update, visited, lock_changed, overrides);
+                let (child_ok, child_fail) = install_dep_transitively(root, child, &sub, lock, update, frozen, visited, lock_changed, overrides);
                 ok += child_ok;
                 fail += child_fail;
             }
@@ -1494,7 +1544,7 @@ fn install_dep_transitively(
         if let Ok(sub_manifest) = read_manifest(&o.dir) {
             for sub_dep in &sub_manifest.dependencies {
                 let (sub_ok, sub_fail) = install_dep_transitively(
-                    root, sub_dep, &sub_manifest, lock, update, visited, lock_changed, overrides,
+                    root, sub_dep, &sub_manifest, lock, update, frozen, visited, lock_changed, overrides,
                 );
                 ok += sub_ok;
                 fail += sub_fail;
@@ -1509,9 +1559,15 @@ fn install_dep_transitively(
             return (ok, fail + 1);
         }
     };
+    if frozen {
+        if let Err(e) = check_frozen_pin(root, dep, &effective_url, lock) {
+            eprintln!("  error: {e}");
+            return (ok, fail + 1);
+        }
+    }
     match install_dep(root, dep, &effective_url, lock, update) {
         Ok(Some(sha256)) => {
-            upsert_lock_entry(
+            *lock_changed |= upsert_lock_entry(
                 lock,
                 LockEntry {
                     group: dep.group.clone(),
@@ -1521,7 +1577,6 @@ fn install_dep_transitively(
                     sha256,
                 },
             );
-            *lock_changed = true;
             ok += 1;
         }
         Ok(None) => ok += 1, // already installed, nothing new to pin
@@ -1540,7 +1595,7 @@ fn install_dep_transitively(
         if let Ok(sub_manifest) = read_manifest(&install_dir) {
             for sub_dep in &sub_manifest.dependencies {
                 let (sub_ok, sub_fail) =
-                    install_dep_transitively(root, sub_dep, &sub_manifest, lock, update, visited, lock_changed, overrides);
+                    install_dep_transitively(root, sub_dep, &sub_manifest, lock, update, frozen, visited, lock_changed, overrides);
                 ok += sub_ok;
                 fail += sub_fail;
             }
@@ -1574,7 +1629,27 @@ pub fn cmd_sources() -> Result<(), String> {
     Ok(())
 }
 
-/// `tinox install [--update]`. Without `--update`, a dependency already
+/// Mutable sources cannot be reproduced from tinox.lock, so frozen mode refuses them up front.
+fn check_frozen_preconditions(root: &Path, overrides: &[ResolvedOverride], lock: &TinoxLock, has_deps: bool) -> Result<(), String> {
+    if !overrides.is_empty() {
+        let names: Vec<String> = overrides.iter().map(|o| o.dir.display().to_string()).collect();
+        return Err(format!("--frozen: tinox.toml declares [[overrides]] ({}), which are mutable local sources; remove them for a reproducible install", names.join(", ")));
+    }
+    let local = LocalOverrides::read(root)?;
+    if !local.overrides.is_empty() {
+        let names: Vec<&str> = local.overrides.keys().map(String::as_str).collect();
+        return Err(format!("--frozen: tinox.overrides.yaml overrides {} with mutable local sources; remove them for a reproducible install", names.join(", ")));
+    }
+    if !lock.local_sources.is_empty() {
+        return Err(format!("--frozen: tinox.lock records local sources ({}); refresh the lock without overrides first", lock.local_sources.join(", ")));
+    }
+    if has_deps && !root.join("tinox.lock").exists() {
+        return Err("--frozen: there is no tinox.lock to install from; run `tinox install` once and commit tinox.lock".to_string());
+    }
+    Ok(())
+}
+
+/// `tinox install [--update | --frozen]`. Without `--update`, a dependency already
 /// pinned in tinox.lock must download to the exact same sha256 or the
 /// install fails (catches a dependency URL's content silently changing
 /// underneath a pinned version — see #112). `--update` re-pins instead of
@@ -1591,6 +1666,15 @@ pub fn cmd_sources() -> Result<(), String> {
 /// ("declared but not installed") instead of a clear one right here.
 pub fn cmd_install(args: &[String]) -> bool {
     let update = args.iter().any(|a| a == "--update");
+    let frozen = args.iter().any(|a| a == "--frozen");
+    if let Some(unknown) = args.iter().find(|a| a.starts_with('-') && *a != "--update" && *a != "--frozen") {
+        eprintln!("error: unknown option {unknown} for tinox install (expected --update or --frozen)");
+        return false;
+    }
+    if frozen && update {
+        eprintln!("error: --frozen and --update contradict each other: --frozen installs exactly what tinox.lock pins, --update re-pins it");
+        return false;
+    }
     let root = match find_project_root() {
         Some(r) => r,
         None => {
@@ -1632,6 +1716,12 @@ pub fn cmd_install(args: &[String]) -> bool {
             return false;
         }
     };
+    if frozen {
+        if let Err(e) = check_frozen_preconditions(&root, &overrides, &lock, !manifest.dependencies.is_empty()) {
+            eprintln!("error: {e}");
+            return false;
+        }
+    }
     let mut ok = 0usize;
     let mut fail = 0usize;
     let mut lock_changed = !lock.local_sources.is_empty();
@@ -1639,10 +1729,31 @@ pub fn cmd_install(args: &[String]) -> bool {
     let mut visited: HashSet<(String, String, String)> = HashSet::new();
     for dep in &manifest.dependencies {
         let (dep_ok, dep_fail) = install_dep_transitively(
-            &root, dep, &manifest, &mut lock, update, &mut visited, &mut lock_changed, &overrides,
+            &root, dep, &manifest, &mut lock, update, frozen, &mut visited, &mut lock_changed, &overrides,
         );
         ok += dep_ok;
         fail += dep_fail;
+    }
+    if frozen {
+        // The lock is never written in frozen mode, so a pin nothing in the graph reaches would
+        // stay behind unnoticed; report it instead.
+        let mut stale: Vec<String> = lock
+            .dependencies
+            .iter()
+            .filter(|e| !visited.contains(&(e.group.clone(), e.artifact_id.clone(), e.version.clone())))
+            .map(|e| format!("{}:{}:{}", e.group, e.artifact_id, e.version))
+            .collect();
+        stale.sort();
+        if !stale.is_empty() {
+            eprintln!("error: --frozen: tinox.lock pins {} that no dependency requires (stale pin); run `tinox install` without --frozen to refresh the lock", stale.join(", "));
+            fail += 1;
+        }
+        if fail == 0 && lock_changed {
+            eprintln!("error: --frozen: installing would change tinox.lock; run `tinox install` without --frozen to refresh it");
+            fail += 1;
+        }
+        println!("{} installed, {} failed (frozen, tinox.lock unchanged)", ok, fail);
+        return fail == 0;
     }
     if lock_changed {
         if let Err(e) = write_lock(&root, &lock) {
@@ -2101,7 +2212,7 @@ pub fn cmd_add(args: &[String]) {
             return;
         }
     };
-    install_dep_transitively(&root, &dep, &manifest, &mut lock, false, &mut visited, &mut lock_changed, &overrides);
+    install_dep_transitively(&root, &dep, &manifest, &mut lock, false, false, &mut visited, &mut lock_changed, &overrides);
     if lock_changed {
         if let Err(e) = write_lock(&root, &lock) {
             eprintln!("warning: failed to update tinox.lock: {}", e);
