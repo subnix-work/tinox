@@ -22,5 +22,5 @@ commit = "<full 40-character SHA>"
 evidence = ["https://github.com/subnix-work/tinox/actions/runs/<id>"]
 
 # ... one [gates.<id>] table each for: conformance, native_x86_64, native_arm64, artifacts_verified,
-# docs_current, service_acceptance, concurrency_repetitions, sanitizers, endurance, security_signoff,
-# performance_comparison
+# docs_current, service_acceptance, concurrency_repetitions, sanitizers, endurance, dependency_review,
+# security_signoff, performance_comparison

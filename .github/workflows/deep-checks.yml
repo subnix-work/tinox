@@ -75,3 +75,54 @@ jobs:
           name: fuzz-report-${{ github.sha }}
           path: fuzz/report.json
           if-no-files-found: error
+
+  # #814: dependency inventory and advisory review, weekly and on demand, for both supported
+  # architectures. Inventories the compiler, a compiled service's native libraries and the default
+  # image base, queries OSV for the Rust crates, and applies the advisory policy (an unresolved
+  # critical finding fails the job). Release qualification runs the same policy with --release.
+  dependency-review:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libgc-dev zlib1g-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the compiler and a service
+        run: |
+          cargo build --release -p tinox
+          mkdir -p target/review && cd target/review
+          printf 'class Main\n{\n    fnc main() -> Int32\n    {\n        println("ok")\n        return 0\n    }\n}\n' > Main.tnx
+          ../release/tinox build Main.tnx -o service
+          docker pull debian:trixie-slim
+
+      - name: Inventory, advisories and policy
+        run: |
+          python3 scripts/dependency_inventory.py inventory --binary target/release/tinox \
+            --binary target/review/service --image debian:trixie-slim --out target/review/inventory.json
+          python3 scripts/dependency_inventory.py advisories --inventory target/review/inventory.json \
+            --out target/review/advisories.json
+          python3 scripts/dependency_inventory.py policy --inventory target/review/inventory.json \
+            --advisories target/review/advisories.json
+
+      - name: Keep the inventory and advisory results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-review-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            target/review/inventory.json
+            target/review/advisories.json
+          if-no-files-found: error
+
