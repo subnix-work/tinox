@@ -15,6 +15,9 @@ Stage 3 is the `@Throws` checker (`crates/tinox-typecheck/src/throws.rs`), enabl
 fails). Omit the key or use `"off"` or `false` to disable the checker. Quoted booleans are also
 accepted for compatibility. Both kinds of TOML string quotes and trailing comments are supported.
 Invalid values fail manifest loading with a key and source location, including during `tinox install`.
+For an explicit input path, both `tinox check` and `tinox build` use the nearest `tinox.toml`
+above the resolved source file. Running the command from another project does not import
+the caller's exception policy. A source without a project manifest uses the default (off).
 The checker verifies, for the project's own sources, that every `@Error` class a call or `throw` can raise
 is caught by an enclosing `catch` (a clause for the class, a superclass, or `String`) or listed in the
 caller's `@Throws` (a superclass counts); that lambdas inherit nothing; that an override (`extends` or

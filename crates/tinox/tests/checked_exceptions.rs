@@ -102,3 +102,24 @@ fn invalid_policy_reports_the_manifest_key_and_location() {
         }
     }
 }
+
+#[test]
+fn explicit_input_uses_the_source_projects_exception_policy() {
+    let outer = project("outer", "off", LEAKY);
+    let nested = outer.join("nested");
+    std::fs::rename(project("inner", "error", LEAKY), &nested).unwrap();
+    // Check both directions. Neither the caller's permissive policy nor its
+    // strict policy may override the manifest nearest the input file.
+    for (cwd, input, rejected) in [
+        (&outer, "nested/src/Main.tnx", true),
+        (&nested, "../src/Main.tnx", false),
+        (&nested.join("src"), "Main.tnx", true),
+    ] {
+        for args in [&["check", input][..], &["build", input, "--force"]] {
+            let (ok, text) = invoke(cwd, args);
+            assert_eq!(ok, !rejected, "{cwd:?} {args:?}: {text}");
+            assert_eq!(text.contains("may raise NotFound"), rejected, "{cwd:?} {args:?}: {text}");
+        }
+    }
+    std::fs::remove_dir_all(outer).unwrap();
+}
