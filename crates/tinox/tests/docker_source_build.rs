@@ -122,6 +122,12 @@ fn source_build_image_runs_non_root_serves_rest_and_keeps_data() {
     assert_eq!(String::from_utf8_lossy(&id_out.stdout).trim(), "10001");
     assert!(!docker(&["exec", &c1, "touch", "/app/not-writable"]).status.success());
     assert!(docker(&["exec", &c1, "test", "-f", "/app/build-info.json"]).status.success());
+    // The recorded target is the image's real platform (#864), not a constant.
+    let info = String::from_utf8_lossy(&docker(&["exec", &c1, "cat", "/app/build-info.json"]).stdout).into_owned();
+    let platform = docker(&["image", "inspect", &image, "--format", "{{.Os}}/{{.Architecture}}"]);
+    let platform = String::from_utf8_lossy(&platform.stdout).trim().to_string();
+    assert!(info.contains(&format!("\"target\": \"{platform}\"")), "build-info.json does not record {platform}:\n{info}");
+    assert!(out.contains(&format!("Image platform: {platform}")), "{out}");
 
     // Stops promptly (PID 1 would ignore SIGTERM without --init).
     let stopping = Instant::now();

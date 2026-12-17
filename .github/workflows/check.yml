@@ -154,6 +154,22 @@ jobs:
       - name: Container image built and run on ARM64
         run: TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
 
+  # Bug 519 (#864): the x86-64 counterpart of the ARM64 container step above, so the
+  # source-build provenance target is checked against the built image on both native lanes.
+  amd64-images:
+    name: amd64 (images)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install system toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 clang llvm libgc-dev libssl-dev zlib1g-dev curl
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Container image built and run on x86-64
+        run: TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
+
   # Issue #310: native Linux ARM64 verification (real arm64 runner, not
   # emulation). Covers target selection plus build-and-run smoke tests.
   arm64:
