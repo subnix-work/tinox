@@ -92,3 +92,4 @@ __pycache__/
 
 # Compiler query schema fingerprint build script
 !/crates/tinox-common/build.rs
+fuzz/report.json

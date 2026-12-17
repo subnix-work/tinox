@@ -169,48 +169,67 @@ gitignored). Reproduce and debug one with:
 fuzz/json/json_fuzzer fuzz/json/crashes/crash-<hash>
 ```
 
-### `make fuzz`: all seven targets, CI-wired
+### Campaign runner: `make fuzz` and `fuzz/run.py` (#817)
 
-`make fuzz` (repo root) builds and briefly runs all seven targets against
-their checked-in seeds in one command — `bash fuzz/<t>/build.sh` followed
-by a short `-fork=4` run per target, `FUZZ_SECONDS` (default 60) apiece.
-It's wired into `.github/workflows/deep-checks.yml` alongside `asan`/
-`checked`, so it runs weekly (and on `workflow_dispatch`) with no extra
-CI setup — the same clang/llvm install those two targets already need
-covers `-fsanitize=fuzzer` too.
+`fuzz/targets.json` is the owned target list (all nine targets above, all mandatory).
+`make fuzz` (repo root) runs `python3 fuzz/run.py --seconds $(FUZZ_SECONDS) --report
+fuzz/report.json`; `FUZZ_SECONDS` (default 60) is the budget per target. For each target the
+runner:
 
-Two libFuzzer quirks, both hit and root-caused while wiring this target
-up, are worth knowing about before "fixing" what looks like a fuzz
-failure but isn't:
+1. builds it (`build.sh`), and fails it as `build-failed` if the script fails or leaves no
+   binary;
+2. replays every file in `seeds/` and `regressions/` once and requires one "Executed" line
+   per file (`regression-failed` otherwise);
+3. fuzzes it single-process on `corpus/` until the budget is spent. A process that stops on
+   the rss limit (`oom-*`, exit 71, expected under `-DTINOX_NO_GC`, see below) is restarted
+   on the shared corpus. `-fork` is not used: under clang 23 its coordinator crashes in
+   `GlobalEnv::secondsSinceProcessStartUp` when it finishes.
 
-- **A non-zero exit code alone does not mean a real finding.** Because
-  every harness here builds `runtime.c` with `-DTINOX_NO_GC` (leaks are
-  intentional, see below), a `-fork=4` worker will eventually hit
-  `-rss_limit_mb` from pure accumulation — no bug required, just enough
-  fuzzer iterations. When that happens, libFuzzer's `-fork` driver exits
-  non-zero (observed: `71`) for the *whole run*, even with
-  `-ignore_ooms=1` passed explicitly (verified: that flag only affects
-  whether the coordinator keeps scheduling new jobs after an OOM, not the
-  final exit code).
-- **`slow-unit-*` artifacts can be a false alarm for the same reason.**
-  As a single long-lived worker's never-freed heap grows into the
-  hundreds of MB/GB over a run, glibc `malloc`'s own bookkeeping overhead
-  grows with it — so an input executed late in the run can take
-  measurably longer in wall-clock time than an equally-cheap input
-  executed early, without being algorithmically slower at all. Verified
-  by replaying several `slow-unit-*` files this surfaced (each well under
-  500 bytes) standalone in a **fresh** process: every one parsed in
-  ~0.1–0.2s, nothing like a hang.
+Each target ends with exactly one status:
 
-So `make fuzz` doesn't trust the raw exit code: each target run passes
-`-artifact_prefix=fuzz/<t>/artifacts/` (a fresh, empty directory per
-run), and afterward the Makefile inspects what actually landed there.
-`oom-*` and `slow-unit-*` files are exactly the two harmless cases above
-and are logged, not failed. Only a `crash-*`/`timeout-*`/`leak-*` file
-(an actual libFuzzer/ASan finding) — or a non-zero exit with *no*
-artifact at all to explain it — fails the target. See the extensive
-comment directly above the `fuzz:` target in the `Makefile` for the exact
-logic.
+| Status | Meaning | Campaign |
+|---|---|---|
+| `clean` | fuzzed for the budget, no finding | pass |
+| `resource-limit` | no finding; at least one process hit the rss limit and was restarted | pass |
+| `crash` | `crash-*`/`leak-*` artifact | fail |
+| `timeout` | `timeout-*` artifact (one input over `-timeout=25`) | fail |
+| `regression-failed` | a seed or regression case fails on replay | fail |
+| `unexplained` | non-zero exit with no artifact that explains it | fail |
+| `did-not-terminate` | process outlived budget + 60 s and was killed | fail |
+| `not-executed` | zero inputs executed | fail |
+| `build-failed` | infrastructure: build failed or produced no binary | fail |
+
+`slow-unit-*` files are kept in the report but are not findings: under `-DTINOX_NO_GC` a long
+run's growing heap makes late inputs slower without being algorithmically slow (replayed
+standalone, each such input finished in about 0.1–0.2 s).
+
+The JSON report records the commit, the clang version, and per target: budget, status,
+executed runs (from libFuzzer's `Done`/`#N` lines; an rss stop prints no `Done`), every
+process with its exit code, the number of seeds and regression cases, the **seed version**
+(SHA-256 over the names and contents of `seeds/` and `regressions/`), and the names and
+SHA-256 of all artifacts. The artifact *inputs* stay in the git-ignored
+`fuzz/<target>/artifacts/` and are never part of the report, so the report can be published
+while findings are triaged privately under [SECURITY.md](../SECURITY.md).
+`.github/workflows/deep-checks.yml` runs `make fuzz` weekly and uploads the report as a
+workflow artifact. `make fuzz-replay` builds and replays only, with no fuzzing.
+
+`fuzz/run_test.py` (part of `make check`) proves the classification with fake targets: a
+target that never executes an input, exits non-zero without an artifact, hangs, fails to
+build or fails a regression replay cannot be reported as clean, and the campaign fails when
+any mandatory target is not clean or `resource-limit`.
+
+**Regression cases.** After a finding is fixed and reviewed, add its minimized input to
+`fuzz/<target>/regressions/` (an input that reveals an unfixed vulnerability must not be
+committed before the fix is public). Every campaign replays these before fuzzing, and they
+also seed the corpus. The first one is `http1/regressions/02_dechunk_overread_regression`
+(#677, a heap over-read in `http_dechunk`).
+
+**Found while building the runner:** on `develop`, six of the nine harnesses (every one that
+compiles a Tinox driver) no longer linked: `tinox build` now defaults to `TINOX_GC=tinox` and
+emits `tinox_alloc_typed`, which the `-DTINOX_NO_GC` runtime does not define. Their
+`build.sh` now builds the driver with `TINOX_GC=boehm`. The old Makefile loop also looked
+for `websocket/websocket_fuzzer` while the binary is `ws_fuzzer`. The manifest's `binary`
+field now records that name.
 
 ## All targets run in `-DTINOX_NO_GC` mode — leaks are intentional
 
@@ -233,9 +252,9 @@ finding. For a run longer than a couple of minutes, either:
 
 - pass a lower `-rss_limit_mb` and treat hitting it as "time to restart,"
   or
-- use libFuzzer's `-fork=N` mode, which periodically respawns worker
-  processes (reclaiming their memory) while still sharing one corpus —
-  the practical way to fuzz for hours unattended.
+- use `fuzz/run.py`, which restarts a process that hit the rss limit on
+  the shared corpus until the budget is spent (`-fork=N` does the same
+  in principle, but its coordinator crashes at exit under clang 23).
 
 ## What the HPACK target found
 
