@@ -66,6 +66,7 @@ fn build_server(name: &str, port: u16) -> (PathBuf, PathBuf) {
     std::fs::write(
         dir.join("Ctrl.tnx"),
         r#"import tinox.core.http_server
+import Item
 
 class Ctrl
 {
@@ -82,8 +83,25 @@ class Ctrl
         ctx.response.status(200).json("{\"ok\":true}")
         return ctx
     }
+
+    @PUT("/items/:id")
+    fnc update(@PathParam id: Int64, @PostParam item: Item) -> Item
+    {
+        return item
+    }
+
+    @POST("/items")
+    fnc create(@PostParam item: Item) -> Item
+    {
+        return item
+    }
 }
 "#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Item.tnx"),
+        "import tinox.core.json\n\n@JsonSerializable\nclass Item\n{\n    var name: String\n    var qty: Int64\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -421,4 +439,94 @@ fn socket_reset(s: &TcpStream) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::last_os_error())
     }
+}
+
+/// Bug 513 (#848): a request whose body stops arriving is answered 408 once the receive timeout
+/// fires. It used to be handed to the handler shortened, where a `@PostParam` body then failed as
+/// the handler's own 400 -- indistinguishable from a client sending invalid JSON.
+#[test]
+fn stalled_request_body_is_a_408_not_a_shortened_request() {
+    let (port, _server) = server("stalled_body");
+    let mut s = connect(port);
+    s.write_all(b"PUT /items/1 HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: 28\r\n\r\n{\"name\":\"a\",").unwrap();
+    let o = read_outcome(s, Duration::from_secs(9));
+    assert_eq!(o.status, Some(408), "a stalled body must time out visibly: {o:?}");
+    assert!(healthy(port).is_some(), "server not healthy afterwards");
+
+    // A client that closes mid-body gets no handler call either: the server just answers 400 and closes.
+    let mut s = connect(port);
+    s.write_all(b"PUT /items/1 HTTP/1.1\r\nHost: t\r\nContent-Length: 28\r\n\r\n{\"name\":").unwrap();
+    s.shutdown(Shutdown::Write).unwrap();
+    let o = read_outcome(s, Duration::from_secs(5));
+    assert_eq!(o.status, Some(400), "{o:?}");
+}
+
+/// Reads one response (head + Content-Length body) from a keep-alive connection.
+fn read_response(s: &mut TcpStream) -> (u16, String) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let cl: usize = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                .unwrap_or(0);
+            while buf.len() < end + 4 + cl {
+                let n = s.read(&mut chunk).expect("read body");
+                assert!(n > 0, "connection closed mid-response: {head}");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let status = head.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
+            return (status, String::from_utf8_lossy(&buf[end + 4..end + 4 + cl]).to_string());
+        }
+        let n = s.read(&mut chunk).expect("read head");
+        assert!(n > 0, "connection closed before a response");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Bug 513 (#848): valid POST and PUT requests split at every kind of boundary (inside the head,
+/// between head and body, inside the body) on long-lived keep-alive connections, five clients in
+/// parallel, are all answered 200 with the echoed body -- never a 400.
+#[test]
+fn split_valid_post_and_put_survive_sustained_mixed_traffic() {
+    let (port, _server) = server("split_mixed");
+    let clients: Vec<_> = (0..5)
+        .map(|client| {
+            std::thread::spawn(move || {
+                let mut s = connect(port);
+                s.set_nodelay(true).unwrap();
+                let mut failures = Vec::new();
+                for i in 0..200u32 {
+                    let body = format!("{{\"name\":\"item-{client}-{i}-\u{e9}\",\"qty\":{}}}", i as i64 - 100);
+                    let (method, path) = if i % 2 == 0 { ("POST", "/items".to_string()) } else { ("PUT", format!("/items/{}", 9000 + i)) };
+                    let request = format!("{method} {path} HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    let bytes = request.as_bytes();
+                    let head_len = request.find("\r\n\r\n").unwrap() + 4;
+                    let cut = match i % 4 {
+                        0 => vec![],
+                        1 => vec![head_len],
+                        2 => vec![head_len + 3, head_len + body.len() / 2],
+                        _ => vec![12, head_len + 1],
+                    };
+                    let mut from = 0;
+                    for at in cut.into_iter().chain([bytes.len()]) {
+                        s.write_all(&bytes[from..at]).unwrap();
+                        from = at;
+                        if from < bytes.len() {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    let (status, reply) = read_response(&mut s);
+                    if status != 200 || !reply.contains(&format!("item-{client}-{i}-")) {
+                        failures.push(format!("{method} {path} -> {status}: request {body:?}, reply {reply:?}"));
+                    }
+                }
+                failures
+            })
+        })
+        .collect();
+    let failures: Vec<String> = clients.into_iter().flat_map(|c| c.join().unwrap()).collect();
+    assert!(failures.is_empty(), "{} failed requests:\n{}", failures.len(), failures.join("\n"));
 }
