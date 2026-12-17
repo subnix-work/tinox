@@ -1,0 +1,8 @@
+[package]
+compiler = "2.9.11"
+name = "bench_sieve"
+version = "1.0.0"
+description = "Performance protocol kernel (#819)"
+
+[startup]
+banner = false

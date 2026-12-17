@@ -1,0 +1,49 @@
+{
+ "protocol": 1,
+ "kind": "thresholds",
+ "rule": "threshold = max(0.03, 3.0 x (max-min)/median of baseline run medians); noise_limit = 2.0 x worst baseline within-run IQR/median; a regression also needs the candidate's first quartile above the baseline's third quartile",
+ "baseline_runs": [
+  "service_baseline1",
+  "service_baseline2",
+  "service_baseline3"
+ ],
+ "toolchain": {
+  "tinox": "tinox 2.9.11",
+  "libgc": "gc 8.2.12-1",
+  "build_mode": "release"
+ },
+ "metrics": {
+  "service_small": {
+   "p50_ms": {
+    "threshold": 0.0385,
+    "noise_limit": 0.0253,
+    "baseline_median_spread": 0.0128,
+    "baseline_medians": [
+     0.079,
+     0.078,
+     0.078
+    ]
+   },
+   "p99_ms": {
+    "threshold": 0.03,
+    "noise_limit": 0.187,
+    "baseline_median_spread": 0.0,
+    "baseline_medians": [
+     0.123,
+     0.123,
+     0.123
+    ]
+   },
+   "inverse_rps": {
+    "threshold": 0.03,
+    "noise_limit": 0.0371,
+    "baseline_median_spread": 0.0077,
+    "baseline_medians": [
+     2.483862346335856e-06,
+     2.474762373316914e-06,
+     2.4649156234732927e-06
+    ]
+   }
+  }
+ }
+}

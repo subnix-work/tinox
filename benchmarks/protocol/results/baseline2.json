@@ -1,0 +1,202 @@
+{
+ "protocol": 1,
+ "kind": "run",
+ "label": "baseline2",
+ "meta": {
+  "date_utc": "2026-12-17T15:06:45Z",
+  "git_commit": "2dec9106f01ae1d7dc55397244b7ddb61efd5d0f",
+  "git_dirty": false,
+  "toolchain": {
+   "tinox": "tinox 2.9.11",
+   "tinox_sha256": "949aacacab3b6e9922c10bcf1e59cf0ecdb6c7cc69d8b8084dd47bcd47ca84f2",
+   "clang": "clang version 23.1.7",
+   "libgc": "gc 8.2.12-1",
+   "build_mode": "release"
+  },
+  "hardware": {
+   "cpu_model": "AMD Ryzen 9 9950X3D 16-Core Processor",
+   "logical_cores": 32,
+   "governor": "powersave",
+   "kernel": "7.3.8-arch1-1"
+  },
+  "affinity": "2",
+  "python": "3.14.10"
+ },
+ "settings": {
+  "warmup": 2,
+  "samples": 9,
+  "seed": 819,
+  "env": {},
+  "order": "randomized per round"
+ },
+ "workloads": {
+  "fib": {
+   "input_sha256": "8df0615dd86f6df995c5ec429576a1424bd490e898f1c79e645313464558bbe1",
+   "expected_checksum": "165580141",
+   "metrics": {
+    "in_process_ms": {
+     "direction": "lower",
+     "timing": "in-process"
+    },
+    "end_to_end_ms": {
+     "direction": "lower",
+     "timing": "end-to-end"
+    }
+   },
+   "warmup": [
+    {
+     "exit": 0,
+     "end_to_end_ms": 265.68279,
+     "checksum": "165580141",
+     "in_process_ms": 264.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 266.065555,
+     "checksum": "165580141",
+     "in_process_ms": 265.0
+    }
+   ],
+   "samples": [
+    {
+     "exit": 0,
+     "end_to_end_ms": 266.593665,
+     "checksum": "165580141",
+     "in_process_ms": 265.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 265.404744,
+     "checksum": "165580141",
+     "in_process_ms": 264.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 265.406416,
+     "checksum": "165580141",
+     "in_process_ms": 264.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 266.068761,
+     "checksum": "165580141",
+     "in_process_ms": 265.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 264.792975,
+     "checksum": "165580141",
+     "in_process_ms": 264.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 265.226096,
+     "checksum": "165580141",
+     "in_process_ms": 264.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 266.134085,
+     "checksum": "165580141",
+     "in_process_ms": 265.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 265.424962,
+     "checksum": "165580141",
+     "in_process_ms": 264.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 266.247309,
+     "checksum": "165580141",
+     "in_process_ms": 265.0
+    }
+   ]
+  },
+  "sieve": {
+   "input_sha256": "4bb3922feaa61ce853505502022119a177b06cc3537a641d41dbe6d1c9e26c42",
+   "expected_checksum": "3924900",
+   "metrics": {
+    "in_process_ms": {
+     "direction": "lower",
+     "timing": "in-process"
+    },
+    "end_to_end_ms": {
+     "direction": "lower",
+     "timing": "end-to-end"
+    }
+   },
+   "warmup": [
+    {
+     "exit": 0,
+     "end_to_end_ms": 221.446273,
+     "checksum": "3924900",
+     "in_process_ms": 221.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 220.074635,
+     "checksum": "3924900",
+     "in_process_ms": 219.0
+    }
+   ],
+   "samples": [
+    {
+     "exit": 0,
+     "end_to_end_ms": 224.570691,
+     "checksum": "3924900",
+     "in_process_ms": 223.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 221.700876,
+     "checksum": "3924900",
+     "in_process_ms": 220.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 220.964722,
+     "checksum": "3924900",
+     "in_process_ms": 219.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 220.144869,
+     "checksum": "3924900",
+     "in_process_ms": 219.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 219.509977,
+     "checksum": "3924900",
+     "in_process_ms": 218.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 230.318857,
+     "checksum": "3924900",
+     "in_process_ms": 229.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 225.391314,
+     "checksum": "3924900",
+     "in_process_ms": 224.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 219.90792,
+     "checksum": "3924900",
+     "in_process_ms": 218.0
+    },
+    {
+     "exit": 0,
+     "end_to_end_ms": 219.081003,
+     "checksum": "3924900",
+     "in_process_ms": 218.0
+    }
+   ]
+  }
+ }
+}

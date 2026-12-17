@@ -1,0 +1,38 @@
+// Performance protocol kernel (#819): recursive calls. Input fixed in this file (its hash versions
+// the input); prints "checksum=<n> elapsed_ms=<t>" with the in-process time of the kernel alone.
+// Test hooks for verifying the protocol itself: BENCH_SLOWDOWN=k repeats the work k more times
+// (same checksum), BENCH_CORRUPT=1 reports a wrong checksum.
+import tinox.core.env
+
+class Main
+{
+    fnc fib(n: Int64) -> Int64
+    {
+        if (n <= 1)
+        {
+            return n
+        }
+        return Main::fib(n - 1) + Main::fib(n - 2)
+    }
+
+    fnc main() -> Int32
+    {
+        const slowdown = Env::getVar("BENCH_SLOWDOWN")
+        const extra = slowdown == "" ? 0 : slowdown.toInt()
+        const t0 = now()
+        var checksum = Main::fib(41)
+        for i in 0..extra
+        {
+            // The argument comes from an opaque runtime call each iteration, so the optimizer cannot
+            // treat the repeated pure call as one value and drop the extra work.
+            checksum = Main::fib(41 + Env::getVar("BENCH_SLOWDOWN").len() - slowdown.len())
+        }
+        const t1 = now()
+        if (Env::getVar("BENCH_CORRUPT") == "1")
+        {
+            checksum = checksum + 1
+        }
+        println("checksum=" + checksum.toString() + " elapsed_ms=" + (t1 - t0).toString())
+        return 0
+    }
+}

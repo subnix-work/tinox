@@ -1,0 +1,12 @@
+{
+ "protocol": 1,
+ "workloads": [
+  {"name": "fib", "kind": "kernel", "path": "kernels/fib", "checksum": "165580141",
+   "what": "recursive static calls, fib(41)"},
+  {"name": "sieve", "kind": "kernel", "path": "kernels/sieve", "checksum": "3924900",
+   "what": "List<Bool> indexed reads and writes, 50 sieves below 1,000,000 (78498 primes each)"},
+  {"name": "service_small", "kind": "service",
+   "source": "benchmarks/service_latency/run_bench.py --profile small --conns 32 --duration 10 --warmup 3",
+   "what": "end-to-end HTTP small JSON route; one run_bench result file = one sample, see README"}
+ ]
+}
