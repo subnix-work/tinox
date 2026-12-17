@@ -31,7 +31,9 @@ def main():
             project = root / str(size)
             project.mkdir()
             env['TINOX_FRONTEND_CACHE_DIR'] = str(project / 'cache')
-            (project / 'tinox.toml').write_text('[package]\ncompiler = \"2.9.11\"\nname="frontend-benchmark"\nversion="0.1.0"\n')
+            # The synthetic leaf method is ~104 lines on purpose (comparable with historical runs); allow it
+            # explicitly instead of weakening the compiler default (max_function_lines = 80).
+            (project / 'tinox.toml').write_text('[package]\ncompiler = \"2.9.11\"\nname="frontend-benchmark"\nversion="0.1.0"\n\n[analysis]\nmax_function_lines = 120\n')
             imports = '\n'.join(f'import Leaf{i}' for i in range(size))
             (project / 'Main.tnx').write_text(imports + '\nclass Main {\nfnc main() -> Int32 {\nprintln(Leaf0::get(1).toString())\nreturn 0\n}\n}\n')
             def leaf(value):
@@ -45,7 +47,10 @@ def main():
                     if mode == 'leaf-edit':
                         (project / 'Leaf0.tnx').write_text(leaf(run + 2))
                     start = time.perf_counter()
-                    result = subprocess.run([str(compiler), 'check', 'Main.tnx'], cwd=project, env=env, capture_output=True, text=True, check=True)
+                    result = subprocess.run([str(compiler), 'check', 'Main.tnx'], cwd=project, env=env, capture_output=True, text=True)
+                    if result.returncode != 0:
+                        diagnostics = '\n'.join(l for l in result.stderr.splitlines() if not l.startswith(('[frontend-timing]', '[frontend-cache]')))
+                        raise SystemExit(f'tinox check failed ({size} leaves, {mode}, exit {result.returncode}):\n{diagnostics}\n{result.stdout}')
                     elapsed = time.perf_counter() - start
                     stages = {}
                     queries = {}
