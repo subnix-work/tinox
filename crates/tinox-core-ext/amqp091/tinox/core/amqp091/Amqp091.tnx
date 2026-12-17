@@ -13,7 +13,15 @@ namespace tinox.core.amqp091
         fn dial(host: String, port: Int64) -> Int64
         {
             const fd = socketCreateTcp()
-            if (!socketConnect(fd, host, port)) {
+            var connected = false
+            try {
+                connected = socketConnect(fd, host, port)
+            } catch (e: String) {
+                // #808: a task deadline or cancellation stopped the connect; release the socket.
+                socketClose(fd)
+                throw e
+            }
+            if (!connected) {
                 // Bug 90: used to leak `fd` on every failed connect — a
                 // reconnect loop against an unreachable/refusing broker
                 // could exhaust the process fd limit over time.
@@ -35,7 +43,15 @@ namespace tinox.core.amqp091
         fn dialTls(host: String, port: Int64, verify: Bool) -> Int64
         {
             const fd = socketCreateTcp()
-            if (!socketConnect(fd, host, port)) {
+            var connected = false
+            try {
+                connected = socketConnect(fd, host, port)
+            } catch (e: String) {
+                // #808: a task deadline or cancellation stopped the connect; release the socket.
+                socketClose(fd)
+                throw e
+            }
+            if (!connected) {
                 // Bug 90: same fd leak as dial() above.
                 socketClose(fd)
                 return -1

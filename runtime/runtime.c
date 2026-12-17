@@ -2591,6 +2591,27 @@ void taskSetDeadline(int64_t milliseconds) {
     atomic_store(&task_ensure_scope()->deadline, now_ms + milliseconds);
     taskCheckCancellation();
 }
+/* #808: client socket operations (connect, TLS handshake, reads, plain-TCP writes) honor the calling
+ * task's deadline and cancellation, but only when its scope chain has one. Server workers and code
+ * without a deadline keep their previous blocking behavior. */
+static int task_io_cancellable(void) {
+    for (TinoxTaskScope* s = task_scope; s; s = atomic_load(&s->parent))
+        if (atomic_load(&s->cancelled) || atomic_load(&s->deadline)) return 1;
+    return 0;
+}
+/* Waits for `events` in 10 ms slices. Returns 0 with the task's cancellation error pending (and errno
+ * ECANCELED) when the deadline passes or the task is cancelled, or 0 on a poll failure. */
+static int task_io_wait(int fd, short events) {
+    struct pollfd pfd = { .fd = fd, .events = events };
+    for (;;) {
+        taskCheckCancellation();
+        if (__tinox_err) { errno = ECANCELED; return 0; }
+        int rc = poll(&pfd, 1, 10);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0 || (pfd.revents & POLLNVAL)) return 0;
+        if (rc > 0) return 1;
+    }
+}
 void taskWaitReadable(int64_t fd) {
     if (fd < 0 || fd > INT_MAX) task_fatal("taskWaitReadable requires a valid file descriptor");
     struct pollfd pfd = { .fd = (int)fd, .events = POLLIN };
@@ -7070,9 +7091,24 @@ bool socketConnect(int64_t fd, const char* host, int64_t port) {
     // A records.
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) return false;
+    if (!task_io_cancellable()) {
+        int r = connect((int)fd, res->ai_addr, res->ai_addrlen);
+        freeaddrinfo(res);
+        return r == 0;
+    }
+    // #808: bounded by the task's deadline and cancellation (name resolution above is not).
+    int flags = fcntl((int)fd, F_GETFL, 0);
+    fcntl((int)fd, F_SETFL, flags | O_NONBLOCK);
     int r = connect((int)fd, res->ai_addr, res->ai_addrlen);
     freeaddrinfo(res);
-    return r == 0;
+    bool ok = r == 0;
+    if (!ok && errno == EINPROGRESS && task_io_wait((int)fd, POLLOUT)) {
+        int err = 0;
+        socklen_t len = sizeof(err);
+        ok = getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+    }
+    fcntl((int)fd, F_SETFL, flags);
+    return ok;
 }
 
 bool socketBind(int64_t fd, int64_t port) {
@@ -9753,6 +9789,22 @@ static void conn_ws_release(TinoxConn* c) {
 }
 static void conn_send_all(TinoxConn* c, const char* data, size_t len);
 
+/* #808: a plain-TCP write to a peer that stops reading would block forever once the send buffer is
+ * full. With a task deadline or cancellation in scope, write in non-blocking slices instead and give up
+ * (-1, cancellation error pending) when the task is stopped. */
+static ssize_t conn_send_cancellable(TinoxConn* c, const char* buf, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        if (!task_io_wait(c->fd, POLLOUT)) return -1;
+        ssize_t r = send(c->fd, buf + done, n - done, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (r < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return -1;
+        }
+        done += (size_t)r;
+    }
+    return (ssize_t)n;
+}
 #ifdef TINOX_TLS
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -9781,7 +9833,8 @@ static ssize_t conn_recv(TinoxConn* c, char* buf, size_t n) {
     if (atomic_load(&c->closing)) return 0;
     atomic_fetch_add(&c->inflight, 1);
     ssize_t result;
-    if ((!c->ssl || SSL_pending((SSL*)c->ssl) == 0) && !service_io_wait(c->fd, POLLIN)) {
+    if ((!c->ssl || SSL_pending((SSL*)c->ssl) == 0)
+        && !(task_io_cancellable() ? task_io_wait(c->fd, POLLIN) : service_io_wait(c->fd, POLLIN))) {
         atomic_fetch_sub(&c->inflight, 1); return 0;
     }
     if (c->ssl) {
@@ -9801,7 +9854,9 @@ static ssize_t conn_send(TinoxConn* c, const char* buf, size_t n) {
     if (atomic_load(&c->closing)) return -1;
     atomic_fetch_add(&c->inflight, 1);
     ssize_t result;
-    if (c->ssl) {
+    if (!c->ssl && task_io_cancellable()) {
+        result = conn_send_cancellable(c, buf, n);
+    } else if (c->ssl) {
         int r;
         do { r = SSL_write((SSL*)c->ssl, buf, (int)n); }
         while (r <= 0 && SSL_get_error((SSL*)c->ssl, r) == SSL_ERROR_SYSCALL && errno == EINTR);
@@ -9849,7 +9904,7 @@ static ssize_t conn_recv(TinoxConn* c, char* buf, size_t n) {
     // for the full rationale -- identical inflight/closing protocol here.
     if (atomic_load(&c->closing)) return 0;
     atomic_fetch_add(&c->inflight, 1);
-    if (!service_io_wait(c->fd, POLLIN)) { atomic_fetch_sub(&c->inflight, 1); return 0; }
+    if (!(task_io_cancellable() ? task_io_wait(c->fd, POLLIN) : service_io_wait(c->fd, POLLIN))) { atomic_fetch_sub(&c->inflight, 1); return 0; }
     ssize_t r;
     do { r = recv(c->fd, buf, n, 0); } while (r < 0 && errno == EINTR);
     atomic_fetch_sub(&c->inflight, 1);
@@ -9859,7 +9914,8 @@ static ssize_t conn_send(TinoxConn* c, const char* buf, size_t n) {
     if (atomic_load(&c->closing)) return -1;
     atomic_fetch_add(&c->inflight, 1);
     ssize_t r;
-    do { r = send(c->fd, buf, n, MSG_NOSIGNAL); } while (r < 0 && errno == EINTR);
+    if (task_io_cancellable()) r = conn_send_cancellable(c, buf, n);
+    else do { r = send(c->fd, buf, n, MSG_NOSIGNAL); } while (r < 0 && errno == EINTR);
     atomic_fetch_sub(&c->inflight, 1);
     return r;
 }
@@ -10603,8 +10659,24 @@ int64_t httpConnFromFdTls(int64_t fd, const char* host, bool verify) {
         SSL_set_verify(ssl, SSL_VERIFY_NONE, NULL);
     }
     SSL_set_fd(ssl, (int)fd);
-    if (SSL_connect(ssl) <= 0) {
-        ERR_print_errors_fp(stderr);
+    int hs = 0;
+    if (task_io_cancellable()) {
+        // #808: a silent peer must not hold the handshake past the task's deadline.
+        int flags = fcntl((int)fd, F_GETFL, 0);
+        fcntl((int)fd, F_SETFL, flags | O_NONBLOCK);
+        for (;;) {
+            hs = SSL_connect(ssl);
+            if (hs == 1) break;
+            int want = SSL_get_error(ssl, hs);
+            if ((want != SSL_ERROR_WANT_READ && want != SSL_ERROR_WANT_WRITE)
+                || !task_io_wait((int)fd, want == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT)) { hs = 0; break; }
+        }
+        fcntl((int)fd, F_SETFL, flags);
+    } else {
+        hs = SSL_connect(ssl);
+    }
+    if (hs <= 0) {
+        if (!__tinox_err) ERR_print_errors_fp(stderr);
         SSL_free(ssl);
         if (use_custom_ctx) SSL_CTX_free(ctx);
         close((int)fd);

@@ -64,7 +64,7 @@ namespace tinox.core.amqp10
             if (conn <= 0) {
                 return Amqp10Connection { conn: -1, maxFrameSize: 0, channelMax: 0, errorMessage: "dial failed", host: host, port: port, user: user, pass: pass, idleTimeoutMs: 0, heartbeatRunning: false, heartbeatHandle: -1, nextChannelId: 1, router: Amqp10Router::create(), dispatcherHandle: -1 }
             }
-            return Amqp10Connection::negotiateOnConn(conn, host, port, user, pass)
+            return Amqp10Connection::negotiateOrClose(conn, host, port, user, pass)
         }
 
         /*
@@ -83,7 +83,7 @@ namespace tinox.core.amqp10
             if (conn <= 0) {
                 return Amqp10Connection { conn: -1, maxFrameSize: 0, channelMax: 0, errorMessage: "TLS dial failed", host: host, port: port, user: user, pass: pass, idleTimeoutMs: 0, heartbeatRunning: false, heartbeatHandle: -1, nextChannelId: 1, router: Amqp10Router::create(), dispatcherHandle: -1 }
             }
-            return Amqp10Connection::negotiateOnConn(conn, host, port, user, pass)
+            return Amqp10Connection::negotiateOrClose(conn, host, port, user, pass)
         }
 
         /*
@@ -92,6 +92,19 @@ namespace tinox.core.amqp10
          * variant doesn't fully duplicate the handshake logic (dial()
          * vs. dialTls() is the only difference between the two).
          */
+        fn negotiateOrClose(conn: Int64, host: String, port: Int64, user: String, pass: String) -> Amqp10Connection
+        {
+            // #808: a task deadline or cancellation can stop a handshake read; the connection must
+            // not outlive it.
+            try {
+                const result = Amqp10Connection::negotiateOnConn(conn, host, port, user, pass)
+                return result
+            } catch (e: String) {
+                httpConnClose(conn)
+                throw e
+            }
+        }
+
         fn negotiateOnConn(conn: Int64, host: String, port: Int64, user: String, pass: String) -> Amqp10Connection
         {
             // --- SASL header + negotiation ---
