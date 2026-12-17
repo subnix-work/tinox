@@ -1,0 +1,21 @@
+[package]
+compiler = "2.9.11"
+name = "executor_db_bench"
+version = "1.0.0"
+description = "Executor scheduling and PostgreSQL pool contention benchmark (#822)"
+
+[[dependencies]]
+group = "tinox.core"
+artifactId = "db"
+version = "1.2.14"
+
+[database]
+driver = "postgres"
+url = "postgres://bench:bench@127.0.0.1:5432/bench"
+pool = 8
+
+[startup]
+banner = false
+
+[analysis]
+level = "off"

@@ -922,6 +922,7 @@
     "cos": "(x: Float64) -> Float64",
     "cosf": "(x: Float64) -> Float64",
     "currentTimeSecs": "() -> Int64",
+    "dbPoolStat": "(counter: Int64) -> Int64",
     "deleteFile": "(path: String) -> Nothing",
     "dirCreate": "(path: String) -> Nothing",
     "dirCreateAllChecked": "(path: String) -> String",

@@ -997,6 +997,11 @@ for row in rows
   automatically, including on connection loss.
 - Inside `@Transactional` it runs on the transaction's connection; otherwise it
   uses a pooled connection per call.
+- `dbPoolStat(n)` reads the PostgreSQL pool's cumulative counters (#822): 0 pool
+  size, 1 connections in use, 2 acquisitions, 3 acquisitions that had to wait,
+  4 total wait (microseconds), 5 longest wait (microseconds), 6 peak in use. A
+  connection request waits without a time limit until one is free. Other drivers
+  have no pool; calling it there terminates the program with an error.
 - Drivers: `postgres`, `mysql` and `sqlite` (#562). With no `[database] driver`
   the build fails. The `$n` placeholders are the same everywhere (rewritten to
   `?` for MySQL/SQLite; a placeholder may repeat or appear out of order). SQL

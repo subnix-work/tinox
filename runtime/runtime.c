@@ -16733,12 +16733,32 @@ void tinox_db_pool_init(const char* url, int64_t pool_size) {
     _tinox_pg_pool_free_count = (int)pool_size;
 }
 
+// Pool contention counters (#822), guarded by _tinox_pg_pool_mu and read through dbPoolStat.
+static int64_t _tinox_pg_stat_acquired = 0, _tinox_pg_stat_waited = 0, _tinox_pg_stat_wait_us = 0,
+               _tinox_pg_stat_wait_max_us = 0, _tinox_pg_stat_peak_in_use = 0;
+
+static int64_t _tinox_pg_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
 static PGconn* _tinox_pg_pool_acquire(void) {
     pthread_mutex_lock(&_tinox_pg_pool_mu);
-    while (_tinox_pg_pool_free_count == 0) {
-        pthread_cond_wait(&_tinox_pg_pool_cond, &_tinox_pg_pool_mu);
+    if (_tinox_pg_pool_free_count == 0) {
+        int64_t start = _tinox_pg_now_us();
+        while (_tinox_pg_pool_free_count == 0) {
+            pthread_cond_wait(&_tinox_pg_pool_cond, &_tinox_pg_pool_mu);
+        }
+        int64_t waited = _tinox_pg_now_us() - start;
+        _tinox_pg_stat_waited++;
+        _tinox_pg_stat_wait_us += waited;
+        if (waited > _tinox_pg_stat_wait_max_us) _tinox_pg_stat_wait_max_us = waited;
     }
     PGconn* c = _tinox_pg_pool[_tinox_pg_pool_free[--_tinox_pg_pool_free_count]];
+    _tinox_pg_stat_acquired++;
+    int64_t in_use = _tinox_pg_pool_size - _tinox_pg_pool_free_count;
+    if (in_use > _tinox_pg_stat_peak_in_use) _tinox_pg_stat_peak_in_use = in_use;
     pthread_mutex_unlock(&_tinox_pg_pool_mu);
     // A server restart or network cut leaves the pooled connection dead. The failing statement already reported the
     // error to its caller; reconnect here (the connection is exclusively ours until released) so the pool recovers
@@ -16757,6 +16777,28 @@ static void _tinox_pg_pool_release(PGconn* conn) {
     }
     pthread_mutex_unlock(&_tinox_pg_pool_mu);
     pthread_cond_signal(&_tinox_pg_pool_cond);
+}
+
+// dbPoolStat(n) (#822): 0 pool size, 1 in use, 2 acquisitions, 3 acquisitions that waited, 4 total wait us,
+// 5 longest wait us, 6 peak in use. Counters are cumulative since startup.
+int64_t dbPoolStat(int64_t which) {
+    pthread_mutex_lock(&_tinox_pg_pool_mu);
+    int64_t v;
+    switch (which) {
+        case 0: v = _tinox_pg_pool_size; break;
+        case 1: v = _tinox_pg_pool_size - _tinox_pg_pool_free_count; break;
+        case 2: v = _tinox_pg_stat_acquired; break;
+        case 3: v = _tinox_pg_stat_waited; break;
+        case 4: v = _tinox_pg_stat_wait_us; break;
+        case 5: v = _tinox_pg_stat_wait_max_us; break;
+        case 6: v = _tinox_pg_stat_peak_in_use; break;
+        default:
+            pthread_mutex_unlock(&_tinox_pg_pool_mu);
+            fprintf(stderr, "dbPoolStat: unknown counter %lld\n", (long long)which);
+            exit(1);
+    }
+    pthread_mutex_unlock(&_tinox_pg_pool_mu);
+    return v;
 }
 
 // Connection to use for a single ORM statement: the active transaction's
@@ -17657,6 +17699,15 @@ bool    tinox_db_result_failed(void* r)                                        {
 char*   tinox_db_error(void* c)                                                { (void)c; return ""; }
 
 #endif /* DB driver */
+
+#ifndef TINOX_DB_POSTGRES
+// Only the PostgreSQL driver has a connection pool (#191); the others use one connection.
+int64_t dbPoolStat(int64_t which) {
+    (void)which;
+    fprintf(stderr, "dbPoolStat: only the postgres driver has a connection pool\n");
+    exit(1);
+}
+#endif
 
 // ---- Declarative schema migrations (issue #410) ----
 //

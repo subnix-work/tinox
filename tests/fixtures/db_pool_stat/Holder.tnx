@@ -1,0 +1,15 @@
+import tinox.core.db
+import Slot
+
+@ApplicationComponent
+class Holder
+{
+    // Holds a pool connection for holdMs inside one transaction.
+    @Transactional
+    fn hold(job: Int64, holdMs: Int64) -> Int64
+    {
+        DB::of(Slot).save(Slot { id: 0, job: job })
+        sleep_ms(holdMs)
+        return job
+    }
+}

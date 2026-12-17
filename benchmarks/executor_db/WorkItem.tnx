@@ -1,0 +1,13 @@
+import tinox.core.db
+
+@Entity
+@Table("work_items")
+class WorkItem
+{
+    @Id
+    @GeneratedValue
+    var id: Int64
+
+    @Column("job")
+    var job: Int64
+}

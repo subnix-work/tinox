@@ -1,0 +1,13 @@
+import tinox.core.db
+
+@Entity
+@Table("slots")
+class Slot
+{
+    @Id
+    @GeneratedValue
+    var id: Int64
+
+    @Column("job")
+    var job: Int64
+}

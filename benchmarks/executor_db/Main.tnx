@@ -1,0 +1,188 @@
+// Executor scheduling and database pool contention (#822). Open-loop submitter: for each phase
+// "rate:seconds" in PHASES it submits jobs at the offered rate (per millisecond tick) and records, per job,
+// the intended submit offset, the delay from that intended instant until the job starts, and the outcome. One line per job:
+//   j <phase> <submit_ms> <status> <delay_ms> <total_ms>     status: ok | expired | rejected
+// delay = intended submit -> job start, total = intended submit -> job end (end-to-end, incl. pool waits).
+// A job that starts more than DEADLINE_MS after its submission does no work (expired). After every phase
+// the cumulative executor and pool counters are printed; at the end the checksum of completed work.
+//   MODE=spawn|executor WORKERS QUEUE JOB=cpu|block|db WORK (cpu iterations) BLOCK_MS (block/db hold)
+import tinox.core.env
+import tinox.core.db
+import Recorder
+
+class Main
+{
+    fnc cpu(n: Int64, iterations: Int64) -> Int64
+    {
+        var acc = n
+        var i = 0
+        while (i < iterations)
+        {
+            acc = (acc * 31 + i) % 1000003
+            i = i + 1
+        }
+        return acc
+    }
+
+    // Returns (delay * 1000000 + total) * 1000003 + result for completed work, -(delay + 1) for an expired job.
+    fnc job(kind: String, n: Int64, submitted: Int64, deadline: Int64, work: Int64, blockMs: Int64, rec: Recorder) -> Int64
+    {
+        const delay = now() - submitted
+        if (delay > deadline)
+        {
+            return 0 - delay - 1
+        }
+        var r = n % 1000003
+        if (kind == "cpu")
+        {
+            r = Main::cpu(n, work)
+        }
+        else if (kind == "block")
+        {
+            sleep_ms(blockMs)
+        }
+        else
+        {
+            r = rec.record(n, blockMs) % 1000003
+        }
+        const total = now() - submitted
+        return (delay * 1000000 + total) * 1000003 + r
+    }
+
+    fnc intEnv(name: String, fallback: Int64) -> Int64
+    {
+        const v = Env::getVar(name)
+        if (v == "")
+        {
+            return fallback
+        }
+        if (!v.isInt())
+        {
+            throw "invalid " + name + ": " + v
+        }
+        return v.toInt()
+    }
+
+    fnc stats(phase: Int64, ex: Int64, kind: String) -> Nothing
+    {
+        var line = "s " + phase.toString()
+        if (ex != 0)
+        {
+            line = line + " ex_completed=" + executorStat(ex, 3).toString() + " ex_rejected=" + executorStat(ex, 4).toString() + " ex_peak_queue=" + executorStat(ex, 5).toString()
+        }
+        if (kind == "db")
+        {
+            line = line + " pool=" + dbPoolStat(0).toString() + " pool_acquired=" + dbPoolStat(2).toString() + " pool_waited=" + dbPoolStat(3).toString() + " pool_wait_us=" + dbPoolStat(4).toString() + " pool_wait_max_us=" + dbPoolStat(5).toString() + " pool_peak=" + dbPoolStat(6).toString()
+        }
+        println(line)
+    }
+
+    fnc main() -> Int32
+    {
+        const mode = Env::getVar("MODE")
+        const kind = Env::getVar("JOB")
+        const workers = Main::intEnv("WORKERS", 8)
+        const queue = Main::intEnv("QUEUE", 1024)
+        const work = Main::intEnv("WORK", 2000)
+        const blockMs = Main::intEnv("BLOCK_MS", 5)
+        const deadline = Main::intEnv("DEADLINE_MS", 250)
+        if (mode != "spawn" && mode != "executor")
+        {
+            throw "MODE must be spawn or executor"
+        }
+        if (kind != "cpu" && kind != "block" && kind != "db")
+        {
+            throw "JOB must be cpu, block or db"
+        }
+        var rec: Recorder = Recorder {}
+        var ex: Int64 = 0
+        if (mode == "executor")
+        {
+            ex = executorCreate(workers, queue)
+        }
+        var handles: List<Task<Int64>> = []
+        var phases: List<Int64> = []
+        var submits: List<Int64> = []
+        const t0 = now()
+        var n = 0
+        var phase = 0
+        for spec in Env::getVar("PHASES").split(",")
+        {
+            const parts = spec.split(":")
+            const rate = parts[0].toInt()
+            const seconds = parts[1].toInt()
+            const start = now()
+            var issued = 0
+            const total = rate * seconds
+            while (issued < total)
+            {
+                const due = (now() - start) * rate / 1000 + 1
+                while (issued < due && issued < total)
+                {
+                    // Delays count from the intended send instant, so a submitter that falls behind (thread
+                    // creation in spawn mode) shows up as queue delay instead of silently lowering the rate.
+                    const submitted = start + issued * 1000 / rate
+                    if (mode == "executor")
+                    {
+                        handles.push(spawn Main::job(kind, n, submitted, deadline, work, blockMs, rec) on ex)
+                    }
+                    else
+                    {
+                        handles.push(spawn Main::job(kind, n, submitted, deadline, work, blockMs, rec))
+                    }
+                    phases.push(phase)
+                    submits.push(submitted - t0)
+                    n = n + 1
+                    issued = issued + 1
+                }
+                sleep_ms(1)
+            }
+            Main::stats(phase, ex, kind)
+            phase = phase + 1
+        }
+        var checksum = 0
+        var completedIds = 0
+        var completed = 0
+        var i = 0
+        for h in handles
+        {
+            var status = "ok"
+            var delay = 0
+            var total = 0
+            try
+            {
+                const v = await h
+                if (v < 0)
+                {
+                    status = "expired"
+                    delay = 0 - v - 1
+                }
+                else
+                {
+                    delay = v / 1000003 / 1000000
+                    total = v / 1000003 % 1000000
+                    checksum = (checksum + v % 1000003) % 1000003
+                    completedIds = completedIds + i
+                    completed = completed + 1
+                }
+            }
+            catch e: String
+            {
+                if (!e.contains("queue full") && !e.contains("task budget"))
+                {
+                    throw "job " + i.toString() + " failed: " + e
+                }
+                status = "rejected"
+            }
+            println("j " + phases[i].toString() + " " + submits[i].toString() + " " + status + " " + delay.toString() + " " + total.toString())
+            i = i + 1
+        }
+        Main::stats(phase, ex, kind)
+        if (ex != 0)
+        {
+            executorShutdown(ex, true)
+        }
+        println("done jobs=" + n.toString() + " completed=" + completed.toString() + " checksum=" + checksum.toString() + " completed_id_sum=" + completedIds.toString() + " wall_ms=" + (now() - t0).toString())
+        return 0
+    }
+}

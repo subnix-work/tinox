@@ -1,0 +1,18 @@
+import tinox.core.db
+import WorkItem
+
+// One transaction per job: insert a row, then hold the connection for holdMs (the controlled blocking case).
+@ApplicationComponent
+class Recorder
+{
+    @Transactional
+    fn record(job: Int64, holdMs: Int64) -> Int64
+    {
+        DB::of(WorkItem).save(WorkItem { id: 0, job: job })
+        if (holdMs > 0)
+        {
+            sleep_ms(holdMs)
+        }
+        return job
+    }
+}
