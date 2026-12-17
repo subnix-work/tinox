@@ -30,7 +30,40 @@ message names the coordinate:
 | the same version now resolves to another URL | `download URL of … changed` |
 | a downloaded archive that differs from the pin | `checksum mismatch` |
 | a cached copy recorded from a different archive | `checksum mismatch` |
+| a cached file altered, removed or added after extraction | `altered:` / `missing:` / `additional:` |
 | `[[overrides]]` in `tinox.toml`, entries in `tinox.overrides.yaml`, or `local_sources` in the lock | mutable local sources |
+
+## Integrity of extracted packages (#810)
+
+The archive digest in `tinox.lock` proves what was downloaded. It says nothing about the
+extracted copy in the package cache, which any process on the machine can modify later. So every
+download also records a file manifest next to the extracted package, `.files.sha256`:
+
+```
+# tinox package files v1, archive sha256 <sha256 of the archive>
+<sha256>  Leaf.tnx
+<sha256>  tinox.toml
+```
+
+The manifest has one line per file, sorted by relative path. A symbolic link is hashed as
+`symlink:<target>`. The cache's own sidecar files are not listed. The manifest is generated
+from the verified contents before the package is atomically moved into the cache, so it is
+published together with the files.
+
+`--frozen` checks every cached package against its manifest:
+
+- The manifest's archive hash must equal the pin.
+- An **altered**, **missing** or **additional** file fails the install. The error lists the paths
+  and names the directory to remove. The cache entry and `tinox.lock` stay untouched.
+- After the entry is removed, the next frozen install downloads and verifies the package again.
+- **Legacy entries**, cached before manifests existed, are verified once: the pinned archive is
+  downloaded again and checked against the lock. Its extracted contents are compared with the
+  cached files. On a match the manifest is recorded, written next to the package and renamed
+  into place, so concurrent installs never see a partial file. A mismatch, or an archive that
+  can no longer be fetched, fails visibly.
+
+Cost on a warm cache, for the supported stack (9 packages, 66 files, 388 KB): a frozen install
+takes a median of 0.8 ms instead of 0.5 ms without file verification (20 runs).
 
 Local overrides are mutable sources outside the lock, so a frozen install refuses them instead of
 ignoring them ([local dependency workflows](local-dependencies.md)).

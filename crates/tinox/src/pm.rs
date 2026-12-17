@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -987,6 +987,154 @@ fn verify_checksum(dep: &Dependency, effective_url: &str, lock: &TinoxLock, upda
 /// Archive hash recorded next to a cached package at download time (issue #670).
 const ARCHIVE_SHA256_FILE: &str = ".archive.sha256";
 
+/// Inventory of the extracted files, recorded next to a cached package at download time (#810).
+const FILES_MANIFEST_FILE: &str = ".files.sha256";
+const FILES_MANIFEST_HEADER: &str = "# tinox package files v1, archive sha256 ";
+
+/// Extracts a downloaded package (tar.gz, zip or a single .tnx file) into `dest`. The artifact's
+/// own filename (from a registry envelope) decides the format when there is one: a registry API
+/// URL often has no file extension at all.
+fn extract_archive(bytes: &[u8], filename_hint: Option<&str>, effective_url: &str, dest: &Path) -> Result<(), String> {
+    let name_for_dispatch = filename_hint
+        .map(str::to_string)
+        .unwrap_or_else(|| effective_url.split('/').next_back().unwrap_or("lib.tnx").to_string());
+    let name_lower = name_for_dispatch.to_lowercase();
+    if name_lower.ends_with(".tar.gz") || name_lower.ends_with(".tgz") {
+        extract_tar_gz(bytes, dest)
+    } else if name_lower.ends_with(".zip") {
+        extract_zip(bytes, dest)
+    } else {
+        // Single .tnx file — save directly
+        let filename = if name_for_dispatch.ends_with(".tnx") {
+            name_for_dispatch
+        } else {
+            format!("{}.tnx", name_for_dispatch)
+        };
+        fs::write(dest.join(filename), bytes).map_err(|e| format!("Cannot write file: {}", e))
+    }
+}
+
+/// Deterministic file manifest of an extracted package (#810): a header naming the archive the
+/// files came from (kept distinct from the archive digest in tinox.lock), then one
+/// `<sha256>  <path>` line per regular file and `<sha256 of "symlink:" + target>  <path>` per
+/// symbolic link, sorted by `/`-separated relative path. The cache's own sidecar files are left out.
+fn package_file_manifest(dir: &Path, archive_sha256: &str) -> Result<String, String> {
+    let mut entries = BTreeMap::new();
+    collect_package_files(dir, dir, &mut entries)?;
+    let mut out = format!("{FILES_MANIFEST_HEADER}{archive_sha256}\n");
+    for (path, hash) in entries {
+        out.push_str(&format!("{hash}  {path}\n"));
+    }
+    Ok(out)
+}
+
+fn collect_package_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("Cannot list {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot list {}: {e}", dir.display()))?;
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let rel_str = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        if rel_str == ARCHIVE_SHA256_FILE || rel_str == FILES_MANIFEST_FILE {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
+        if kind.is_symlink() {
+            let target = fs::read_link(&path).map_err(|e| format!("Cannot read link {}: {e}", path.display()))?;
+            out.insert(rel_str, sha256_hex(format!("symlink:{}", target.to_string_lossy()).as_bytes()));
+        } else if kind.is_dir() {
+            collect_package_files(root, &path, out)?;
+        } else {
+            let bytes = fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            out.insert(rel_str, sha256_hex(&bytes));
+        }
+    }
+    Ok(())
+}
+
+fn parse_file_manifest(text: &str) -> Option<(String, BTreeMap<String, String>)> {
+    let mut lines = text.lines();
+    let archive = lines.next()?.strip_prefix(FILES_MANIFEST_HEADER)?.to_string();
+    let mut files = BTreeMap::new();
+    for line in lines {
+        let (hash, path) = line.split_once("  ")?;
+        files.insert(path.to_string(), hash.to_string());
+    }
+    Some((archive, files))
+}
+
+/// Differences between two file manifests, as "altered", "missing" and "additional" lists.
+fn file_manifest_diff(expected: &BTreeMap<String, String>, actual: &BTreeMap<String, String>) -> Option<String> {
+    let altered: Vec<&str> = expected.iter().filter(|(p, h)| actual.get(*p).is_some_and(|a| a != *h)).map(|(p, _)| p.as_str()).collect();
+    let missing: Vec<&str> = expected.keys().filter(|p| !actual.contains_key(*p)).map(String::as_str).collect();
+    let additional: Vec<&str> = actual.keys().filter(|p| !expected.contains_key(*p)).map(String::as_str).collect();
+    let mut parts = Vec::new();
+    for (label, list) in [("altered", altered), ("missing", missing), ("additional", additional)] {
+        if !list.is_empty() {
+            parts.push(format!("{label}: {}", list.join(", ")));
+        }
+    }
+    if parts.is_empty() { None } else { Some(parts.join("; ")) }
+}
+
+/// Frozen builds check that a cached package still holds exactly the files extracted from the
+/// pinned archive (#810). A cache entry from before file manifests existed is verified once by
+/// downloading the pinned archive again and comparing its contents, then gets its manifest. A
+/// mismatch fails without touching the cache entry or tinox.lock.
+fn verify_cached_package(dep: &Dependency, install_dir: &Path, effective_url: &str, pinned_sha256: &str) -> Result<(), String> {
+    let coordinate = format!("{}:{}:{}", dep.group, dep.artifact_id, dep.version);
+    let mut current = BTreeMap::new();
+    collect_package_files(install_dir, install_dir, &mut current)?;
+    let manifest_path = install_dir.join(FILES_MANIFEST_FILE);
+    let recorded = fs::read_to_string(&manifest_path).ok();
+    let (archive, expected) = match recorded.as_deref() {
+        Some(text) => parse_file_manifest(text).ok_or_else(|| {
+            format!("--frozen: the file manifest of the cached copy of {coordinate} is unreadable ({}); remove {} and install again", manifest_path.display(), install_dir.display())
+        })?,
+        None => {
+            println!("  verifying legacy cache entry {coordinate} (no file manifest, downloading the pinned archive) ...");
+            let (bytes, filename_hint) = download_archive(effective_url).map_err(|e| {
+                format!("--frozen: the cached copy of {coordinate} has no file manifest and the pinned archive cannot be fetched to verify it ({e}); remove {} and install again", install_dir.display())
+            })?;
+            let actual = sha256_hex(&bytes);
+            if !actual.eq_ignore_ascii_case(pinned_sha256) {
+                return Err(format!("--frozen: checksum mismatch for {coordinate} ({effective_url}): tinox.lock pins {pinned_sha256}, the archive now has {actual}"));
+            }
+            let staging = install_dir.with_file_name(format!(".{}-verify-{}", install_dir.file_name().and_then(|n| n.to_str()).unwrap_or("pkg"), std::process::id()));
+            let _ = fs::remove_dir_all(&staging);
+            fs::create_dir_all(&staging).map_err(|e| format!("Cannot create {}: {e}", staging.display()))?;
+            let extracted = extract_archive(&bytes, filename_hint.as_deref(), effective_url, &staging)
+                .and_then(|_| package_file_manifest(&staging, &actual));
+            let _ = fs::remove_dir_all(&staging);
+            let text = extracted?;
+            let parsed = parse_file_manifest(&text).expect("a generated manifest parses");
+            if file_manifest_diff(&parsed.1, &current).is_none() {
+                // Publish the manifest atomically: concurrent frozen installs may verify the same entry.
+                // The temporary file lives next to the package, not inside it, where a concurrent
+                // verifier would see it as an additional package file.
+                let tmp = install_dir.with_file_name(format!(".{}-files-{}.tmp", install_dir.file_name().and_then(|n| n.to_str()).unwrap_or("pkg"), std::process::id()));
+                if fs::write(&tmp, &text).is_ok() && fs::rename(&tmp, &manifest_path).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+            parsed
+        }
+    };
+    if !archive.eq_ignore_ascii_case(pinned_sha256) {
+        return Err(format!(
+            "--frozen: the cached copy of {coordinate} was extracted from an archive with sha256 {archive}, but tinox.lock pins {pinned_sha256} (checksum mismatch); remove {} and install again",
+            install_dir.display()
+        ));
+    }
+    if let Some(diff) = file_manifest_diff(&expected, &current) {
+        return Err(format!(
+            "--frozen: the cached copy of {coordinate} does not match the files of its pinned archive ({diff}); remove {} and run `tinox install --frozen` again",
+            install_dir.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Downloads `effective_url` and unwraps a registry envelope if there is one: the artifact
 /// bytes plus the filename the registry reported (if any).
 fn download_archive(effective_url: &str) -> Result<(Vec<u8>, Option<String>), String> {
@@ -1113,29 +1261,23 @@ fn install_dep(root: &Path, dep: &Dependency, effective_url: &str, lock: &TinoxL
     // the tar.gz/zip/single-file dispatch — the dependency URL itself
     // (e.g. a registry API path with no file extension at all) isn't a
     // reliable signal in that case.
-    let name_for_dispatch = filename_hint
-        .clone()
-        .unwrap_or_else(|| effective_url.split('/').next_back().unwrap_or("lib.tnx").to_string());
-    let name_lower = name_for_dispatch.to_lowercase();
-    let extract_result = if name_lower.ends_with(".tar.gz") || name_lower.ends_with(".tgz") {
-        extract_tar_gz(&bytes, &staging_dir)
-    } else if name_lower.ends_with(".zip") {
-        extract_zip(&bytes, &staging_dir)
-    } else {
-        // Single .tnx file — save directly
-        let filename = if name_for_dispatch.ends_with(".tnx") {
-            name_for_dispatch
-        } else {
-            format!("{}.tnx", name_for_dispatch)
-        };
-        fs::write(staging_dir.join(filename), &bytes).map_err(|e| format!("Cannot write file: {}", e))
-    };
-    if let Err(e) = extract_result {
+    if let Err(e) = extract_archive(&bytes, filename_hint.as_deref(), effective_url, &staging_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
         return Err(e);
     }
 
-    // Record the real archive hash so a later project reusing this cache entry can pin it (#670).
+    // Record the file manifest of the verified contents (#810) before anything is added, then the
+    // real archive hash so a later project reusing this cache entry can pin it (#670). Both land
+    // in the cache together with the files through the atomic rename below.
+    let files = package_file_manifest(&staging_dir, &actual_sha256);
+    let files = match files {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(e);
+        }
+    };
+    let _ = fs::write(staging_dir.join(FILES_MANIFEST_FILE), files);
     let _ = fs::write(staging_dir.join(ARCHIVE_SHA256_FILE), &actual_sha256);
 
     if let Some(parent) = install_dir.parent() {
@@ -1560,7 +1702,16 @@ fn install_dep_transitively(
         }
     };
     if frozen {
-        if let Err(e) = check_frozen_pin(root, dep, &effective_url, lock) {
+        let verified = check_frozen_pin(root, dep, &effective_url, lock).and_then(|_| {
+            let install_dir = resolved_install_dir(root, dep)?;
+            let pinned = lock_entry_for(lock, dep).map(|e| e.sha256.clone()).unwrap_or_default();
+            if install_dir.is_dir() {
+                verify_cached_package(dep, &install_dir, &effective_url, &pinned)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = verified {
             eprintln!("  error: {e}");
             return (ok, fail + 1);
         }
