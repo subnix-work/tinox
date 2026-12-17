@@ -10110,9 +10110,15 @@ static char* conn_read_request(TinoxConn* c) {
                     buf = nb;
                     g_recv_buf = buf; g_recv_cap = cap;
                 }
-                if (cap < (size_t)total + 1) break; // couldn't grow enough; stop reading the body
+                // Bug 513 (#848): a body that cannot be read completely is rejected, never handed to the
+                // handler shortened (where it would surface as the handler's own 400 for invalid JSON).
+                if (cap < (size_t)total + 1) { conn_reject_request(c, buf, 413); return buf; }
                 ssize_t m = conn_recv(c, buf + used, (size_t)(total - (long)used));
-                if (m <= 0) break;
+                if (m <= 0) {
+                    int timed_out = m < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+                    conn_reject_request(c, buf, timed_out ? 408 : 400);
+                    return buf;
+                }
                 used += (size_t)m;
                 buf[used] = '\0';
             }
