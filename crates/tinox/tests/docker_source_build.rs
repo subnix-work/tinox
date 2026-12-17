@@ -195,20 +195,59 @@ fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("{what} never became ready");
 }
 
-fn run_app_on_network(name: &str, image: &str, network: &str) -> String {
+/// Hides the credentials of every `scheme://user:password@host` URL in diagnostics.
+fn redact(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        rest = &rest[i + 3..];
+        let end = rest.find(|c: char| c.is_whitespace() || c == '"' || c == '\'').unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@') {
+            out.push_str("***");
+            rest = &rest[at..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// State, exit code and (redacted) logs of the app and its database, for a failure report.
+fn container_report(app: &str, db: &str) -> String {
+    let state = |c: &str| text(&docker(&["inspect", "-f", "{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}", c]));
+    let logs = |c: &str| redact(&text(&docker(&["logs", "--tail", "80", c])));
+    format!("app {app}: {}\n--- app logs ---\n{}\n--- {db}: {} ---\n{}", state(app).trim(), logs(app), state(db).trim(), logs(db))
+}
+
+fn running(name: &str) -> bool {
+    String::from_utf8_lossy(&docker(&["inspect", "-f", "{{.State.Running}}", name]).stdout).trim() == "true"
+}
+
+fn run_app_on_network(name: &str, image: &str, network: &str, db: &str) -> String {
     let run = docker(&["run", "-d", "--init", "--name", name, "--network", network, "-p", "127.0.0.1::8080", image]);
     assert!(run.status.success(), "{}", text(&run));
+    // Bug 510 (#837): an exited container has no port mapping, so an empty `docker port` used to be all
+    // that was reported. Report the command failure, container state and both containers' logs.
     let port_out = docker(&["port", name, "8080/tcp"]);
     let s = String::from_utf8_lossy(&port_out.stdout).to_string();
-    let port = s.lines().next().and_then(|l| l.rsplit(':').next()).map(|p| p.trim().to_string()).unwrap_or_else(|| panic!("port: {s}"));
+    let port = s
+        .lines()
+        .next()
+        .and_then(|l| l.rsplit(':').next())
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| panic!("no port for {name} ({}):\n{}", text(&port_out).trim(), container_report(name, db)));
     let url = format!("http://127.0.0.1:{port}/notes");
-    let mut last = String::new();
-    wait_for("the app", || {
-        last = text(&docker(&["logs", name]));
-        curl(&[&url]).is_some()
-    });
-    let _ = last;
-    url
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if curl(&[&url]).is_some() {
+            return url;
+        }
+        // Fail at once when the app is gone instead of polling a dead container for a minute.
+        assert!(running(name), "the app exited before it became ready:\n{}", container_report(name, db));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    panic!("the app never became ready:\n{}", container_report(name, db));
 }
 
 #[test]
@@ -225,8 +264,10 @@ fn source_build_postgres_image_migrates_and_writes() {
     let (dir, image) = build_variant("pg", &format!("driver = \"postgres\"\nurl = \"postgres://postgres@{pg}/postgres\""));
     let _cleanup = Cleanup { containers: vec![app.clone(), pg.clone()], image: image.clone(), volume: String::new(), dir };
     assert!(docker(&["run", "-d", "--name", &pg, "--network", &net.0, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:16-alpine"]).status.success());
-    wait_for("postgres", || docker(&["exec", &pg, "pg_isready", "-U", "postgres"]).status.success());
-    let url = run_app_on_network(&app, &image, &net.0);
+    // Over TCP, the way the app connects: the image's init phase runs a temporary server on the Unix socket
+    // only, which a socket-based pg_isready already reports as ready (#837).
+    wait_for("postgres", || docker(&["exec", &pg, "psql", "-h", "127.0.0.1", "-U", "postgres", "-Atc", "SELECT 1"]).status.success());
+    let url = run_app_on_network(&app, &image, &net.0, &pg);
     let created = curl(&["-X", "POST", "-H", "Content-Type: application/json", "-d", r#"{"text":"from-postgres"}"#, &url]).unwrap();
     assert!(created.contains("from-postgres"), "{created}");
     // Independent client: the row is really in PostgreSQL, in the table the changelog created.
@@ -249,7 +290,7 @@ fn source_build_mysql_image_migrates_and_writes() {
     let _cleanup = Cleanup { containers: vec![app.clone(), my.clone()], image: image.clone(), volume: String::new(), dir };
     assert!(docker(&["run", "-d", "--name", &my, "--network", &net.0, "-e", "MYSQL_ROOT_PASSWORD=tinox", "-e", "MYSQL_DATABASE=tinox", "mysql:8.4"]).status.success());
     wait_for("mysql", || docker(&["exec", &my, "mysql", "-h127.0.0.1", "-uroot", "-ptinox", "-e", "SELECT 1"]).status.success());
-    let url = run_app_on_network(&app, &image, &net.0);
+    let url = run_app_on_network(&app, &image, &net.0, &my);
     let created = curl(&["-X", "POST", "-H", "Content-Type: application/json", "-d", r#"{"text":"from-mysql"}"#, &url]).unwrap();
     assert!(created.contains("from-mysql"), "{created}");
     let rows = docker(&["exec", &my, "mysql", "-h127.0.0.1", "-uroot", "-ptinox", "-N", "-B", "-D", "tinox", "-e", "SELECT text FROM notes"]);
@@ -315,7 +356,9 @@ fn source_build_without_network_fails_visibly_when_dependencies_are_needed() {
     // `tinox install` inside the builder fails with a clear message instead of reusing anything from the host.
     let context = dir.join(".tinox/docker/ctx");
     let offline = Command::new("docker")
-        .args(["build", "--network", "none", "--no-cache", "-f"])
+        // Only the build stage: BuildKit runs the runtime stage's apt-get in parallel, and when that offline
+        // step fails first the build stage is cancelled before `tinox install` reports anything.
+        .args(["build", "--network", "none", "--no-cache", "--target", "build", "-f"])
         .arg(context.join("Dockerfile"))
         .arg(&context)
         .args(["-t", &format!("{image}-offline")])
