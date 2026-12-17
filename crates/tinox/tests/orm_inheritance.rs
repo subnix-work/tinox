@@ -106,6 +106,7 @@ fn rejected(tag: &str, files: &[(&str, &str)], expect: &str, build_names_it: boo
 #[test]
 fn unsupported_hierarchies_are_explicit_errors() {
     if Command::new("sqlite3").arg("--version").output().is_err() {
+        eprintln!("SKIP: sqlite3 not installed");
         return;
     }
     // An entity extending an entity (single-table / joined inheritance).

@@ -53,13 +53,16 @@ impl Drop for Project {
 }
 
 fn have_sqlite3() -> bool {
-    Command::new("sqlite3").arg("--version").output().is_ok()
+    let available = Command::new("sqlite3").arg("--version").output().is_ok();
+    if !available {
+        eprintln!("SKIP foreign keys (sqlite3 not installed)");
+    }
+    available
 }
 
 #[test]
 fn foreign_key_is_generated_enforced_and_gives_a_bounded_list_detail() {
     if !have_sqlite3() {
-        eprintln!("SKIP foreign keys (sqlite3 not installed)");
         return;
     }
     let p = Project::new("ok");

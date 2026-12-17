@@ -127,8 +127,33 @@ jobs:
         name: install cargo-nextest
         run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
 
-      - name: make ${{ matrix.make }}
+      - if: matrix.name == 'test'
+        name: Install service, debugger and protocol prerequisites
+        run: |
+          sudo apt-get install -y redis-server redis-sentinel gettext gdb curl
+          python3 -m pip install websockets==15.0.1
+
+      - if: matrix.name == 'lint'
         run: make -C tinox ${{ matrix.make }}
+      - if: matrix.name == 'test'
+        working-directory: tinox
+        run: |
+          python3 scripts/check_coverage.py --lane test --nextest --policy workspace \
+            --require docker --require psql --require sqlite3 --require curl \
+            --require redis-server --require redis-sentinel --require redis-cli \
+            --require gdb --require msgfmt --require msgmerge --require llc --require opt \
+            -- make ${{ matrix.make }}
+      - if: matrix.name == 'workspace-stdlib'
+        working-directory: tinox
+        run: python3 scripts/check_coverage.py --lane workspace-stdlib -- make ${{ matrix.make }}
+
+      - name: Save coverage for this attempt
+        if: always() && matrix.name != 'lint'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tinox/target/coverage/*.json
+          if-no-files-found: error
 
   # Issue #557: native ARM64 service/database/protocol/FFI/container coverage. Mandatory: a skipped test fails the
   # lane (scripts/check-no-skips.sh) so a missing optional tool cannot hide missing coverage. See docs/arm64.md;
@@ -147,12 +172,20 @@ jobs:
       - name: Native ARM64 database, executor, FFI and protocol tests (no skips allowed)
         run: |
           uname -m
-          scripts/check-no-skips.sh --release -p tinox \
+          COVERAGE_LANE=arm64-services scripts/check-no-skips.sh --release -p tinox \
             --test db_raw_portable --test db_transactional_drivers --test postgres_raw_query \
             --test postgres_transactional --test executor --test task_scopes --test foreign_threads \
             --test extern_ffi --test native_link --test body_size_limit_curl
       - name: Container image built and run on ARM64
-        run: TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
+        run: COVERAGE_LANE=arm64-images TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
+
+      - name: Save coverage for this attempt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-arm64-services-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/coverage/*.json
+          if-no-files-found: error
 
   # Bug 519 (#864): the x86-64 counterpart of the ARM64 container step above, so the
   # source-build provenance target is checked against the built image on both native lanes.
@@ -168,7 +201,15 @@ jobs:
           sudo apt-get install -y python3 clang llvm libgc-dev libssl-dev zlib1g-dev curl
       - uses: dtolnay/rust-toolchain@stable
       - name: Container image built and run on x86-64
-        run: TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
+        run: COVERAGE_LANE=amd64-images TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
+
+      - name: Save coverage for this attempt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-amd64-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/coverage/*.json
+          if-no-files-found: error
 
   # Issue #310: native Linux ARM64 verification (real arm64 runner, not
   # emulation). Covers target selection plus build-and-run smoke tests.
@@ -181,13 +222,22 @@ jobs:
       - name: Install system toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm libgc-dev libssl-dev zlib1g-dev
+          sudo apt-get install -y clang llvm libgc-dev libssl-dev zlib1g-dev sqlite3 libsqlite3-dev
       - uses: dtolnay/rust-toolchain@stable
       - name: Native ARM64 target, codegen and e2e smoke
         run: |
           uname -m
-          cargo test --release -p tinox-codegen target
-          cargo test --release -p tinox --test target_selection --test codegen --test e2e
+          COVERAGE_LANE=arm64-target scripts/check-no-skips.sh --release -p tinox-codegen target
+          python3 scripts/check_coverage.py --lane arm64-smoke --require sqlite3 -- \
+            cargo test --release -p tinox --test target_selection --test codegen --test e2e -- --show-output
+
+      - name: Save coverage for this attempt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-arm64-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/coverage/*.json
+          if-no-files-found: error
 
   # Issue #313: workspace-source lane, separate from the registry/artifact
   # compatibility checks in the `check` job above. Consumes in-tree
@@ -217,4 +267,12 @@ jobs:
       - name: workspace-source lane
         env:
           TINOX_REQUIRE_H2SPEC: "1"
-        run: make workspace-ext
+        run: python3 scripts/check_coverage.py --lane workspace-source --require h2spec --require curl -- make workspace-ext
+
+      - name: Save coverage for this attempt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-workspace-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/coverage/*.json
+          if-no-files-found: error

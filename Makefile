@@ -61,7 +61,7 @@ e2e:
 # artifact compatibility stays with stdlib_smoke et al., which resolve real
 # installed packages. Already part of `test`; standalone for quick iteration.
 workspace-ext:
-	cargo test --release -p tinox --test local_override --test h2spec_conformance --test ws_conformance
+	cargo test --release -p tinox --test local_override --test h2spec_conformance --test ws_conformance -- --show-output
 
 # Dogfood: build examples/ + benchmarks/, build and test jgrep/ygrep
 # (jgrep checkout configurable via DOGFOOD_DIR)
@@ -232,7 +232,7 @@ install-hooks:
 # Local evaluation protocol regressions: no model/provider calls.
 .PHONY: ai-eval-test
 ai-eval-test:
-	python3 -m unittest discover -s benchmarks/ai -p '*_test.py'
+	python3 -m unittest discover -v -s benchmarks/ai -p '*_test.py'
 
 # Current metadata/guide are reproducible; translated prose and version pages
 # remain deliberate publications. Python 3.11+ supplies tomllib.

@@ -41,6 +41,7 @@ fn launch_json_names_the_adapter_and_the_program() {
     let out = tinox().args(["dap", "--launch-json", "/tmp/definitely-not-built"]).env("PATH", std::env::var("PATH").unwrap_or_default()).output().unwrap();
     // needs a usable gdb to get this far
     if !gdb_available() || !out.status.success() {
+        eprintln!("SKIP: gdb 14+ not available");
         return;
     }
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();

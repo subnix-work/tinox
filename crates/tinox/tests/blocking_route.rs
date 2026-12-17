@@ -31,7 +31,11 @@ fn free_port() -> u16 {
 }
 
 fn curl_available() -> bool {
-    Command::new("curl").arg("--version").output().is_ok()
+    let available = Command::new("curl").arg("--version").output().is_ok();
+    if !available {
+        eprintln!("SKIP blocking routes (curl not installed)");
+    }
+    available
 }
 
 fn project(tag: &str, api: Option<&str>) -> (Dir, PathBuf) {
@@ -151,7 +155,6 @@ fn finish(mut c: Child) -> String {
 #[test]
 fn a_blocking_route_does_not_starve_other_routes() {
     if !curl_available() {
-        eprintln!("SKIP blocking routes (curl not installed)");
         return;
     }
     let (dir, _) = project("starve", None);

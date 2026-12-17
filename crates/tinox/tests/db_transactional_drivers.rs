@@ -131,6 +131,7 @@ fn sqlite_waiting_for_a_transaction_is_bounded_and_visible() {
 #[test]
 fn sqlite_rejects_requires_new_at_compile_time() {
     if !tool_available("sqlite3", &["--version"]) {
+        eprintln!("SKIP: sqlite3 not installed");
         return;
     }
     let tmp = std::env::temp_dir().join(format!("tinox-txdrv-sqlite-rn-{}", std::process::id()));

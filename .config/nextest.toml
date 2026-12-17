@@ -9,3 +9,9 @@ ws-port-8793 = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'binary(ws_annotations) | binary(ws_concurrent_connections) | (binary(concurrency_budgets) & test(websocket_connections_over_budget))'
 test-group = 'ws-port-8793'
+
+# Read by scripts/check_coverage.py. Successful tests can still report
+# missing prerequisites on stderr. Only the derived summary is uploaded.
+[profile.coverage.junit]
+path = "coverage.xml"
+store-success-output = true
