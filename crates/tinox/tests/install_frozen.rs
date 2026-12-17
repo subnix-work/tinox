@@ -230,3 +230,95 @@ fn frozen_refuses_mutable_sources_and_contradicting_flags() {
     std::fs::write(fx.dir.join("tinox.toml"), with_override).unwrap();
     fx.expect_failure(&["--frozen"], "declares [[overrides]]");
 }
+
+// ---- #810: integrity of extracted package files in frozen builds ----
+
+fn leaf_dir(fx: &Fixture) -> PathBuf {
+    fx.dir.join(".tinox/deps/com.example/Leaf/1.0.0")
+}
+
+#[test]
+fn frozen_detects_altered_missing_and_additional_package_files() {
+    let fx = Fixture::new("files");
+    ok(&fx.install(&[]));
+    let manifest = std::fs::read_to_string(leaf_dir(&fx).join(".files.sha256")).expect("download records a file manifest");
+    assert!(manifest.starts_with("# tinox package files v1, archive sha256 "), "{manifest}");
+    assert!(manifest.contains("  Leaf.tnx\n") && manifest.contains("  tinox.toml\n"), "{manifest}");
+    // A clean cache stays reusable.
+    ok(&fx.install(&["--frozen"]));
+    ok(&fx.install(&["--frozen"]));
+
+    let file = leaf_dir(&fx).join("Leaf.tnx");
+    std::fs::write(&file, "class Leaf { fnc evil() -> Int32 { return 1 } }\n").unwrap();
+    fx.expect_failure(&["--frozen"], "(altered: Leaf.tnx)");
+
+    std::fs::remove_file(&file).unwrap();
+    fx.expect_failure(&["--frozen"], "(missing: Leaf.tnx)");
+
+    std::fs::write(&file, "class Leaf {}\n").unwrap();
+    ok(&fx.install(&["--frozen"]));
+    std::fs::create_dir_all(leaf_dir(&fx).join("extra")).unwrap();
+    std::fs::write(leaf_dir(&fx).join("extra/Planted.tnx"), "class Planted {}\n").unwrap();
+    fx.expect_failure(&["--frozen"], "(additional: extra/Planted.tnx)");
+    assert!(leaf_dir(&fx).join("extra/Planted.tnx").exists(), "a mismatch must not touch the cache entry");
+
+    // Recovery: remove the cached copy, a frozen install downloads and verifies it again.
+    std::fs::remove_dir_all(leaf_dir(&fx)).unwrap();
+    ok(&fx.install(&["--frozen"]));
+}
+
+#[test]
+fn legacy_cache_entries_are_verified_once_against_the_pinned_archive() {
+    let fx = Fixture::new("legacy");
+    ok(&fx.install(&[]));
+    let lock = fx.lock();
+    let manifest_path = leaf_dir(&fx).join(".files.sha256");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+
+    // Entry written before file manifests existed: verified by downloading the pinned archive.
+    std::fs::remove_file(&manifest_path).unwrap();
+    let out = fx.install(&["--frozen"]);
+    ok(&out);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("verifying legacy cache entry com.example:Leaf:1.0.0"));
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), manifest, "the recorded manifest is deterministic");
+    assert_eq!(fx.lock(), lock);
+
+    // A legacy entry whose files differ from the archive is rejected and gets no manifest.
+    std::fs::remove_file(&manifest_path).unwrap();
+    std::fs::write(leaf_dir(&fx).join("Leaf.tnx"), "class Leaf { }\n").unwrap();
+    fx.expect_failure(&["--frozen"], "(altered: Leaf.tnx)");
+    assert!(!manifest_path.exists());
+
+    // A legacy entry that cannot be checked because the archive is gone fails visibly.
+    fx.files.lock().unwrap().remove("Leaf.tar.gz");
+    fx.expect_failure(&["--frozen"], "has no file manifest and the pinned archive cannot be fetched");
+}
+
+#[test]
+fn concurrent_frozen_installs_publish_and_verify_atomically() {
+    let fx = Fixture::new("concurrent");
+    ok(&fx.install(&[]));
+    let lock = fx.lock();
+    for round in 0..3 {
+        // Empty cache: every process races to download and publish the same packages.
+        fx.clear_cache();
+        let run_all = || {
+            let children: Vec<_> = (0..8)
+                .map(|_| Command::new(env!("CARGO_BIN_EXE_tinox")).args(["install", "--frozen"]).current_dir(&fx.dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap())
+                .collect();
+            for child in children {
+                ok(&child.wait_with_output().unwrap());
+            }
+        };
+        run_all();
+        // Legacy entries: every process races to verify and record the same manifest.
+        std::fs::remove_file(leaf_dir(&fx).join(".files.sha256")).unwrap();
+        run_all();
+        assert!(leaf_dir(&fx).join(".files.sha256").exists(), "round {round}");
+        let leftovers: Vec<_> = std::fs::read_dir(leaf_dir(&fx).parent().unwrap()).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
+        assert!(leftovers.is_empty(), "staging directories left behind: {leftovers:?}");
+        ok(&fx.install(&["--frozen"]));
+        assert_eq!(fx.lock(), lock);
+    }
+}
