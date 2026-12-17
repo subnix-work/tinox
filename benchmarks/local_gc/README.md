@@ -28,8 +28,12 @@ request is rejected there.
   Uncollectable executor queues are traced until explicitly released.
 * Objects up to 512 bytes use aligned 64 KiB slabs with a power-of-two slot
   size and a common field mask. An address lookup hashes its slab base and
-  computes its slot from the offset. The marker checks both neighbours at
-  an exact boundary. Free slots are reused and empty slabs are released.
+  computes its slot from the offset. Conservatively scanned (untyped) objects
+  reserve one spare byte, so their one-past-end address stays inside their
+  own slot. The marker checks both neighbours at an exact boundary only for
+  roots and for pointer-free slabs: inside traced slabs it would chain dead
+  neighbours across allocation generations (Bug 529). Free slots are reused
+  and empty slabs are released.
   Larger and permanent allocations use the sorted index. Both paths use
   an explicit mark stack outside the scanned roots.
 * For class literals and `new` with a known layout of at most 64 slots, the
@@ -39,6 +43,9 @@ request is rejected there.
   the conservative path unless the runtime knows the payload is pointer-free.
 * An aligned machine word that points to the start, interior or one-past end
   of a payload retains it. This includes references represented as integers.
+  The one exception: a one-past-end reference to a compiler-typed object
+  (class literal or `new` with a field mask) retains it only from a root, not
+  from inside another heap object.
   Conservative false positives can retain garbage. Unreachable cycles are
   swept. Before the next allocation, the runtime collects after at least
   max(1 MiB, previous surviving payload bytes) of allocation since the last

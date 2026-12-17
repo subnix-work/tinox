@@ -460,6 +460,7 @@ typedef struct {
     size_t pending;
     uintptr_t first, last;
     MarkShared* shared; // NULL: this marker runs alone
+    bool roots;         // scanning roots (stacks, registers, TLS, data), not heap objects
 } LocalMark;
 enum { MARK_LOCAL = 2048, MARK_RING = 16, MARK_CHUNK = 2048, MARK_TAKE = 256, MARK_SPIN = 4000, MARK_MAX_THREADS = 4 };
 // Mark stack space must never run out: every traceable object is pushed at most once.
@@ -553,8 +554,14 @@ static inline void span_visit(LocalMark* m, LocalSpan* s, uintptr_t word) {
     unsigned stride = 1u << s->shift;
     unsigned off = pos & (stride - 1);
     if (i < s->cursor) span_mark(m, s, i, off);
-    // At an exact boundary either neighbour may own a valid C pointer.
-    if (s->has_full_width && !off && i && i <= s->cursor) span_mark(m, s, i - 1, stride);
+    // At an exact boundary either neighbour may own a valid C pointer. Inside the heap this is
+    // limited to pointer-free slabs: there a falsely retained neighbour retains nothing else.
+    // Applied to traced slabs, every reference to slot i also kept a dead slot i - 1 alive, and
+    // that one its own children, chaining garbage across allocation generations without bound
+    // (Bug 529: discarded JSON parse trees). Untyped traced objects get a spare byte instead
+    // (local_allocate_trace), so their one-past-end pointers stay inside their own slot.
+    if (s->has_full_width && !off && i && i <= s->cursor && (m->roots || !s->trace))
+        span_mark(m, s, i - 1, stride);
 }
 
 static void large_visit(LocalMark* m, uintptr_t word) {
@@ -869,6 +876,7 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
     }
     for (LocalThread* t = local_threads; t; t = t->next)
         local_retire(t);
+    m.roots = true;
     local_scan(&m, (uintptr_t)__data_start, (uintptr_t)_end);
     local_scan(&m, (uintptr_t)registers, (uintptr_t)(registers + 1));
     for (LocalThread* t = local_threads; t; t = t->next) {
@@ -878,6 +886,7 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
         local_scan(&m, sp, t->stack_hi);
         local_scan(&m, t->tls_lo, t->tls_hi);
     }
+    m.roots = false;
     for (size_t i = 0; i < large_count; i++)
         if (m.sorted[i]->permanent) local_mark(&m, m.sorted[i]);
     mark_all(&m, workers);
@@ -932,10 +941,10 @@ static void local_refill(LocalThread* t, unsigned shift, uint64_t trace) {
     if (local_since >= local_threshold) local_collect_locked();
     span_claim(t, shift, trace);
 }
-static void* local_allocate_small(size_t n, uint64_t trace) {
+static void* local_allocate_small(size_t n, size_t slot_bytes, uint64_t trace) {
     local_require_thread();
     LocalThread* t = local_self;
-    unsigned shift = span_shift(n);
+    unsigned shift = span_shift(slot_bytes);
     unsigned idx = cache_index(shift, trace);
     for (;;) {
         // The cache entry is read inside the section: a collection that parked this thread
@@ -966,7 +975,11 @@ static void* local_allocate_small(size_t n, uint64_t trace) {
 static void* local_allocate_trace(size_t n, uint64_t trace, bool permanent) {
     if (n > SIZE_MAX - sizeof(LocalBlock)) local_fatal("tinox GC: allocation size overflow\n");
     if (!n) n = 1;
-    if (n <= SMALL_LIMIT && !permanent) return local_allocate_small(n, trace);
+    // Untyped traced objects reserve one spare byte, as Boehm's extra byte does: a one-past-end
+    // pointer, which may be the only reference (an Int64 native handle stored in a heap object),
+    // then lies inside the object's own slot and never needs the neighbour rule (Bug 529).
+    size_t slot_bytes = trace == UINT64_MAX ? n + 1 : n;
+    if (slot_bytes <= SMALL_LIMIT && !permanent) return local_allocate_small(n, slot_bytes, trace);
     local_lock_heap();
     if (local_since >= local_threshold) local_collect_locked();
     LocalBlock* b = calloc(1, sizeof(*b) + n);
