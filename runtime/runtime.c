@@ -6137,6 +6137,24 @@ int64_t tinox_message_handler_failed(const char* handler, int64_t err) {
     return 1;
 }
 
+// An @Amqp091Consumer lost its broker connection or could not re-establish it (Bug 523): report it
+// visibly and wait with bounded exponential backoff (100 ms doubling, capped at 5 s) before the
+// generated loop reconnects. Returns 1 to reconnect, 0 when a managed service is stopping (checked
+// every 20 ms while waiting, so shutdown is not delayed by the backoff).
+int64_t tinox_amqp_consumer_reconnect_wait(const char* consumer, const char* reason, int64_t attempt) {
+    int64_t delay = 100;
+    for (int64_t i = 1; i < attempt && delay < 5000; i++) delay *= 2;
+    if (delay > 5000) delay = 5000;
+    fprintf(stderr, "AMQP consumer %s: %s; reconnecting in %lld ms (attempt %lld)\n", consumer,
+            reason && *reason ? reason : "connection lost", (long long)delay, (long long)attempt);
+    for (int64_t waited = 0; waited < delay; waited += 20) {
+        if (serviceIsStopping()) return 0;
+        struct timespec ts = { 0, 20 * 1000000L };
+        while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    }
+    return serviceIsStopping() ? 0 : 1;
+}
+
 // ---- LoadingCache (issue #543): bounded, TTL, thread-safe, single-flight ----
 // Entries live in GC memory (values are GC strings). Every operation holds the cache mutex; a miss
 // marks the key "loading" and concurrent identical lookups wait for that one loader (bounded by

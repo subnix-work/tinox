@@ -26,6 +26,12 @@ Other situations:
 
 - **Shutdown** (`@Service` stopping while a handler failed): the delivery is left unacknowledged, the connection
   closes and the broker redelivers it.
+- **Broker connection lost** (broker restart, `connection.close` from the broker, network failure): the consumer
+  reports it on stderr (`AMQP consumer <Class> (queue <q>): <reason>; reconnecting in N ms (attempt k)`) and
+  reconnects with backoff (100 ms doubling, capped at 5 s, unbounded attempts), keeping its instance and state. The
+  delivery that was in flight is not acknowledged, so the broker redelivers it. A broker that is unreachable at
+  **startup** still fails the consumer, as before. A managed `@Service` stops promptly even while reconnecting. Same
+  for `@Amqp10Consumer` (`... (address <a>)`). Verified in `amqp_consumer_reconnect.rs`.
 - **Crash / restart**: an unacknowledged delivery returns to the queue and arrives again with `msg.redelivered == true`.
   Delivery is **at-least-once; there is no exactly-once guarantee**. Handlers must tolerate duplicates.
 - **Idempotency**: `IdempotencyWindow091.create(n)` keeps the last `n` keys in memory (`firstSeen(msg.messageId)`);

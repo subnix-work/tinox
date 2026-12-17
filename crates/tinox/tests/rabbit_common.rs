@@ -70,6 +70,31 @@ impl Broker {
         (0, 0)
     }
 
+    /// Stops the broker application inside the container (connections drop, ports stay mapped).
+    pub fn stop_app(&self) {
+        let out = Command::new("docker").args(["exec", &self.name, "rabbitmqctl", "stop_app"]).output().unwrap();
+        assert!(out.status.success(), "stop_app: {out:?}");
+    }
+
+    /// Starts the broker application again and waits until the management API answers.
+    pub fn start_app(&self) {
+        let out = Command::new("docker").args(["exec", &self.name, "rabbitmqctl", "start_app"]).output().unwrap();
+        assert!(out.status.success(), "start_app: {out:?}");
+        self.wait("broker back after start_app", || self.api("GET", "overview", None).is_some());
+    }
+
+    /// Consumers attached to `queue`, from the broker itself.
+    pub fn consumers(&self, queue: &str) -> u64 {
+        let out = Command::new("docker").args(["exec", &self.name, "rabbitmqctl", "-q", "list_queues", "name", "consumers"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                (f.len() == 2 && f[0] == queue).then(|| f[1].parse().unwrap())
+            })
+            .unwrap_or(0)
+    }
+
     pub fn wait(&self, what: &str, mut ok: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {

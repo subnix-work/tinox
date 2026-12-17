@@ -10,7 +10,7 @@ class AmqpChannel091 {
     }
     fn qos(prefetchCount: Int64) -> Bool { return this.conn != 2 }
     fn consume(queue: String) -> String { return "" }
-    fn nextMessage() -> AmqpMessage091 { return AmqpMessage091 { deliveryTag: 0, exchange: "", routingKey: "", contentType: "", body: [], ok: false } }
+    fn nextMessage() -> AmqpMessage091 { return AmqpMessage091 { deliveryTag: 0, exchange: "", routingKey: "", contentType: "", body: [], ok: false, errorMessage: "" } }
     fn ack(deliveryTag: Int64) -> Nothing {}
     fn reject(deliveryTag: Int64, requeue: Bool) -> Nothing {}
 }

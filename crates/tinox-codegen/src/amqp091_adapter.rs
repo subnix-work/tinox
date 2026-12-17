@@ -30,6 +30,7 @@ impl Amqp091Input {
                 ("AmqpChannel091", "chanId", 1, ValueType::Int),
                 ("AmqpMessage091", "deliveryTag", 0, ValueType::Int),
                 ("AmqpMessage091", "ok", 5, ValueType::Bool),
+                ("AmqpMessage091", "errorMessage", 6, ValueType::String),
             ] {
                 let actual = codegen
                     .semantics
@@ -109,6 +110,25 @@ impl CodeGen {
             let user_ptr = self.emit_lambda_string_literal(&c.user);
             let pass_ptr = self.emit_lambda_string_literal(&c.pass);
             let queue_ptr = self.emit_lambda_string_literal(&c.queue);
+            let consumer_label = self.emit_lambda_string_literal(&format!("{} (queue {})", c.class_name, c.queue));
+            let unreachable_reason = self.emit_lambda_string_literal("broker unreachable");
+            let setup_reason = self.emit_lambda_string_literal("channel setup failed");
+            let ok_idx = self.message_field_index("AmqpMessage091", "ok");
+            let err_idx = self.message_field_index("AmqpMessage091", "errorMessage");
+            let tag_idx = self.message_field_index("AmqpMessage091", "deliveryTag");
+
+            // Bug 523: the consumer reconnects after losing an established connection, so the
+            // instance is created once, before the connect loop, and keeps its state across it.
+            // `connected` stays 0 until the first successful consume: a broker that is unreachable
+            // at startup still fails the consumer as before.
+            writeln!(&mut self.lambda_ir, "  %reconnect_slot = alloca i64\n  store i64 0, i64* %reconnect_slot\n  %connected_slot = alloca i64\n  store i64 0, i64* %connected_slot").unwrap();
+            self.emit_callback_instance(&c.class_name, inst_size);
+            writeln!(&mut self.lambda_ir, "  br label %connect\nconnect:").unwrap();
+            let reconnect = |prefix: &str, reason: &str| amqp_reconnect_ir(prefix, &consumer_label, reason);
+            let setup_failed = |prefix: &str, code: i64, service: bool, has_conn: bool| {
+                let reason = if has_conn { setup_reason.as_str() } else { unreachable_reason.as_str() };
+                amqp_setup_failed_ir(prefix, code, service, has_conn.then_some("@AmqpConnection091_close"), &consumer_label, reason)
+            };
 
             writeln!(&mut self.lambda_ir, "  %conn_obj = call i64* @AmqpConnection091_connect(i64* null, i8* {host_ptr}, i64 {port}, i8* {vhost_ptr}, i8* {user_ptr}, i8* {pass_ptr})", port = c.port).unwrap();
             writeln!(&mut self.lambda_ir, "  %conn_field = getelementptr %class.AmqpConnection091, ptr %conn_obj, i32 0, i32 0").unwrap();
@@ -129,7 +149,7 @@ impl CodeGen {
             .unwrap();
 
             writeln!(&mut self.lambda_ir, "connect_fail:").unwrap();
-            writeln!(&mut self.lambda_ir, "  ret i64 1").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", setup_failed("cf", 1, false, false)).unwrap();
 
             writeln!(&mut self.lambda_ir, "do_open:").unwrap();
             writeln!(
@@ -155,14 +175,7 @@ impl CodeGen {
             .unwrap();
 
             writeln!(&mut self.lambda_ir, "open_fail:").unwrap();
-            if input.service_enabled {
-                writeln!(
-                    &mut self.lambda_ir,
-                    "  call void @tinox_service_close_connection(i64 %conn_val)"
-                )
-                .unwrap();
-            }
-            writeln!(&mut self.lambda_ir, "  ret i64 2").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", setup_failed("of", 2, input.service_enabled, true)).unwrap();
 
             writeln!(&mut self.lambda_ir, "do_qos:").unwrap();
             writeln!(
@@ -177,14 +190,7 @@ impl CodeGen {
             .unwrap();
 
             writeln!(&mut self.lambda_ir, "qos_fail:").unwrap();
-            if input.service_enabled {
-                writeln!(
-                    &mut self.lambda_ir,
-                    "  call void @tinox_service_close_connection(i64 %conn_val)"
-                )
-                .unwrap();
-            }
-            writeln!(&mut self.lambda_ir, "  ret i64 3").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", setup_failed("qf", 3, input.service_enabled, true)).unwrap();
 
             writeln!(&mut self.lambda_ir, "do_consume:").unwrap();
             writeln!(
@@ -205,17 +211,10 @@ impl CodeGen {
             .unwrap();
 
             writeln!(&mut self.lambda_ir, "consume_fail:").unwrap();
-            if input.service_enabled {
-                writeln!(
-                    &mut self.lambda_ir,
-                    "  call void @tinox_service_close_connection(i64 %conn_val)"
-                )
-                .unwrap();
-            }
-            writeln!(&mut self.lambda_ir, "  ret i64 4").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", setup_failed("sf", 4, input.service_enabled, true)).unwrap();
 
             writeln!(&mut self.lambda_ir, "consumer_ready:").unwrap();
-            self.emit_callback_instance(&c.class_name, inst_size);
+            writeln!(&mut self.lambda_ir, "  store i64 1, i64* %connected_slot\n  store i64 0, i64* %reconnect_slot").unwrap();
             writeln!(&mut self.lambda_ir, "  br label %recv_loop").unwrap();
 
             writeln!(&mut self.lambda_ir, "recv_loop:").unwrap();
@@ -244,16 +243,30 @@ impl CodeGen {
             .unwrap();
             writeln!(
                 &mut self.lambda_ir,
-                "  %ok_field = getelementptr %class.AmqpMessage091, ptr %msg_obj, i32 0, i32 5"
+                "  %ok_field = getelementptr %class.AmqpMessage091, ptr %msg_obj, i32 0, i32 {ok_idx}"
             )
             .unwrap();
             writeln!(&mut self.lambda_ir, "  %ok_val = load i64, i64* %ok_field").unwrap();
             writeln!(&mut self.lambda_ir, "  %is_ok = icmp ne i64 %ok_val, 0").unwrap();
             writeln!(
                 &mut self.lambda_ir,
-                "  br i1 %is_ok, label %handle_msg, label %recv_loop"
+                "  br i1 %is_ok, label %handle_msg, label %connection_lost"
             )
             .unwrap();
+
+            // Bug 523: a not-ok message means the channel or connection is gone (EOF,
+            // connection.close or channel.close from the broker, a protocol error). Looping back to
+            // nextMessage blocked forever on a dead inbox; report it and reconnect instead. The
+            // unacknowledged delivery, if any, is redelivered by the broker.
+            writeln!(&mut self.lambda_ir, "connection_lost:").unwrap();
+            if input.service_enabled {
+                writeln!(&mut self.lambda_ir, "  %lost_stopping = call i1 @serviceIsStopping()\n  br i1 %lost_stopping, label %service_close, label %lost_reconnect\nlost_reconnect:").unwrap();
+            }
+            writeln!(&mut self.lambda_ir, "  %lost_err_field = getelementptr %class.AmqpMessage091, ptr %msg_obj, i32 0, i32 {err_idx}\n  %lost_err = load i8*, i8** %lost_err_field\n  call void @AmqpConnection091_close(i64* %conn_obj)").unwrap();
+            if input.service_enabled {
+                writeln!(&mut self.lambda_ir, "  call void @tinox_service_close_connection(i64 %conn_val)").unwrap();
+            }
+            writeln!(&mut self.lambda_ir, "{}", reconnect("lost", "%lost_err")).unwrap();
 
             writeln!(&mut self.lambda_ir, "handle_msg:").unwrap();
             if input.service_enabled {
@@ -298,7 +311,7 @@ impl CodeGen {
             writeln!(&mut self.lambda_ir, "ack_message:").unwrap();
             writeln!(
                 &mut self.lambda_ir,
-                "  %tag_field = getelementptr %class.AmqpMessage091, ptr %msg_obj, i32 0, i32 0"
+                "  %tag_field = getelementptr %class.AmqpMessage091, ptr %msg_obj, i32 0, i32 {tag_idx}"
             )
             .unwrap();
             writeln!(
@@ -343,6 +356,26 @@ impl CodeGen {
     }
 }
 
+/// Bug 523: wait (bounded backoff, reported on stderr) and jump back to `%connect`, or return 0
+/// when a managed service is stopping. Uses the `%reconnect_slot` attempt counter.
+pub(super) fn amqp_reconnect_ir(prefix: &str, consumer_label: &str, reason: &str) -> String {
+    format!(
+        "  %{prefix}_n = load i64, i64* %reconnect_slot\n  %{prefix}_n1 = add i64 %{prefix}_n, 1\n  store i64 %{prefix}_n1, i64* %reconnect_slot\n  %{prefix}_go = call i64 @tinox_amqp_consumer_reconnect_wait(i8* {consumer_label}, i8* {reason}, i64 %{prefix}_n1)\n  %{prefix}_again = icmp ne i64 %{prefix}_go, 0\n  br i1 %{prefix}_again, label %connect, label %{prefix}_stop\n{prefix}_stop:\n  ret i64 0"
+    )
+}
+
+/// A failed connect/setup step: reconnect when the consumer was connected before (`%connected_slot`),
+/// otherwise give up with the step's return code (a startup failure, unchanged). `close` names the
+/// connection's close function when a connection object exists to release.
+pub(super) fn amqp_setup_failed_ir(prefix: &str, code: i64, service: bool, close: Option<&str>, consumer_label: &str, reason: &str) -> String {
+    let release = if service { "  call void @tinox_service_close_connection(i64 %conn_val)\n" } else { "" };
+    let close = close.map(|f| format!("  call void {f}(i64* %conn_obj)\n")).unwrap_or_default();
+    format!(
+        "  %{prefix}_was = load i64, i64* %connected_slot\n  %{prefix}_retry = icmp ne i64 %{prefix}_was, 0\n  br i1 %{prefix}_retry, label %{prefix}_reconnect, label %{prefix}_give_up\n{prefix}_give_up:\n{release}  ret i64 {code}\n{prefix}_reconnect:\n{close}{release}{}",
+        amqp_reconnect_ir(prefix, consumer_label, reason)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +407,7 @@ class AmqpMessage091 {
     var contentType: String
  var body: List<Int64>
  var ok: Bool
+ var errorMessage: String
 }
 class Consumer { var marker: Int64 = 42
  fn receive(message: AmqpMessage091) -> Nothing {} }
@@ -437,17 +471,23 @@ class Consumer { var marker: Int64 = 42
         codegen.emit_amqp091_consumer_code();
         let ir = &codegen.lambda_ir;
         assert_eq!(ir.matches("define i64 @__tinox_run_amqp091_").count(), 2);
+        // Per consumer: open/qos/consume failure each release on give-up and on reconnect (6),
+        // plus the lost-connection path and service close (Bug 523).
         assert_eq!(
             ir.matches("call void @tinox_service_close_connection")
                 .count(),
-            8
+            16
         );
+        // connect/open/qos/consume failure after a lost connection, and the lost connection itself
+        assert_eq!(ir.matches("call i64 @tinox_amqp_consumer_reconnect_wait").count(), 10);
+        assert_eq!(ir.matches("label %connection_lost").count(), 2);
         // acknowledged / settled / abandoned-on-shutdown paths, per consumer
         assert_eq!(
             ir.matches("call void @tinox_service_work_exit()").count(),
             6
         );
-        assert_eq!(ir.matches("call void @AmqpConnection091_close").count(), 2);
+        // service close, the lost connection and three setup reconnects, per consumer
+        assert_eq!(ir.matches("call void @AmqpConnection091_close").count(), 10);
         assert_eq!(codegen.background_tasks.len(), 2);
         assert!(
             ir.find("call void @Consumer_receive").unwrap()
