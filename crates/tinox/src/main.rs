@@ -21,6 +21,7 @@ mod semicolon_migration;
 mod db_new;
 use dockerfile::{generate_dockerfile, DEFAULT_CONTAINER_UID};
 mod pm;
+use pm::{DbConfig, DevConfig};
 mod reference;
 
 mod runtime_cache;
@@ -438,84 +439,6 @@ fn build(args: &[String]) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum OptLevel { Release, Debug }
 
-/// Read `[metrics]` section from the nearest `tinox.toml`, if present.
-/// Returns `Some(path)` when `enabled = true` is set; `None` otherwise.
-fn read_metrics_config() -> Option<String> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            let mut in_metrics = false;
-            let mut enabled = false;
-            let mut path = "/metrics".to_string();
-            for line in content.lines() {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_metrics = line == "[metrics]";
-                    continue;
-                }
-                if !in_metrics { continue; }
-                if let Some(rest) = line.strip_prefix("enabled") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    enabled = rest == "true";
-                } else if let Some(rest) = line.strip_prefix("path") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("/metrics");
-                    path = rest.trim_matches('"').to_string();
-                }
-            }
-            return if enabled { Some(path) } else { None };
-        }
-        if !dir.pop() { break; }
-    }
-    None
-}
-
-/// Read `[startup] banner` from the nearest `tinox.toml`, if present.
-/// Defaults to `true` (the banner is on by default, matching
-/// emit_tinox_main_bootstrap's "systemic, no opt-in" design) -- this is
-/// purely an escape hatch for programs that have an auto-run endpoint
-/// (so the banner would otherwise fire) but still need clean stdout, e.g.
-/// a tool piped into another program. Most plain CLI/script-style
-/// programs (jgrep-tinox, ygrep-tinox, ...) never trigger the banner in
-/// the first place -- it's gated on having at least one @GET/
-/// @WebsocketEndpoint/@Amqp*Consumer/@Http3RestController, which those
-/// don't have -- so this setting has no effect on them; it's here for
-/// the (currently hypothetical, but plausible) case where such a tool
-/// gains one later, without anyone having to remember it.
-fn read_startup_banner_config() -> bool {
-    let mut dir = match std::env::current_dir() {
-        Ok(d) => d,
-        Err(_) => return true,
-    };
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = match build_cache::read_to_string(&toml_path) {
-                Ok(c) => c,
-                Err(_) => return true,
-            };
-            let mut in_startup = false;
-            let mut banner = true;
-            for line in content.lines() {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_startup = line == "[startup]";
-                    continue;
-                }
-                if !in_startup { continue; }
-                if let Some(rest) = line.strip_prefix("banner") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("true");
-                    banner = rest != "false";
-                }
-            }
-            return banner;
-        }
-        if !dir.pop() { break; }
-    }
-    true
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AnalysisLevel { Error, Warn, Off }
 
@@ -629,97 +552,10 @@ fn check_declared_exceptions(ast: &tinox_parser::SourceFile, root: &Path, mode: 
     Ok(())
 }
 
-struct DbConfig {
-    driver: String,
-    url: String,
-    pool: usize,
-    /// `changelog` (path relative to tinox.toml); defaults to migrations/changelog.yaml (issue #410).
-    changelog: Option<String>,
-    /// Apply the changelog at program start, before `main` runs.
-    migrate_on_startup: bool,
-    /// Apply the changelog in `tinox test` binaries too (opt-in, issue #425).
-    migrate_on_test: bool,
-    /// Directory holding the tinox.toml this was read from.
-    root: PathBuf,
-}
-
-/// Read `[database]` section from the nearest `tinox.toml`, if present.
-fn read_database_config() -> Option<DbConfig> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            let mut in_db = false;
-            let mut driver = String::new();
-            let mut url = String::new();
-            // Default pool size when [database] pool is omitted entirely --
-            // sized for a small server under real concurrent load, not just
-            // "works for a single request at a time" (that's what the old
-            // default of 1 amounted to, back when this field was still dead
-            // code and every driver shared one single global connection
-            // regardless of what it said).
-            let mut pool: Option<usize> = None;
-            let mut changelog: Option<String> = None;
-            let mut migrate_on_startup = false;
-            let mut migrate_on_test = false;
-            let mut found = false;
-            for line in content.lines() {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_db = line == "[database]";
-                    if in_db { found = true; }
-                    continue;
-                }
-                if !in_db { continue; }
-                if let Some(rest) = line.strip_prefix("driver") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    driver = rest.trim_matches('"').to_string();
-                } else if let Some(rest) = line.strip_prefix("url") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    url = rest.trim_matches('"').to_string();
-                } else if let Some(rest) = line.strip_prefix("changelog") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    changelog = Some(rest.trim_matches('"').to_string());
-                } else if let Some(rest) = line.strip_prefix("migrate_on_startup") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    migrate_on_startup = match rest {
-                        "true" => true,
-                        "false" => false,
-                        _ => {
-                            eprintln!("error: [database] migrate_on_startup must be true or false, found '{rest}'");
-                            std::process::exit(1);
-                        }
-                    };
-                } else if let Some(rest) = line.strip_prefix("migrate_on_test") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    migrate_on_test = match rest {
-                        "true" => true,
-                        "false" => false,
-                        _ => {
-                            eprintln!("error: [database] migrate_on_test must be true or false, found '{rest}'");
-                            std::process::exit(1);
-                        }
-                    };
-                } else if let Some(rest) = line.strip_prefix("pool") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    match rest.parse::<usize>() {
-                        Ok(n) if n >= 1 => pool = Some(n),
-                        _ => {
-                            eprintln!("error: [database] pool must be a positive integer, found '{rest}'");
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-            if found && !driver.is_empty() {
-                return Some(DbConfig { driver, url, pool: pool.unwrap_or(5), changelog, migrate_on_startup, migrate_on_test, root: dir.clone() });
-            }
-            return None;
-        }
-        if !dir.pop() { break; }
-    }
-    None
+/// Project commands without a source path (db, docker, REPL).
+fn read_database_config() -> Result<Option<DbConfig>, String> {
+    let Some(root) = pm::find_project_root() else { return Ok(None) };
+    Ok(pm::read_manifest(&root)?.database)
 }
 
 /// Default changelog location, relative to tinox.toml.
@@ -815,34 +651,6 @@ fn read_project_name() -> Option<String> {
     None
 }
 
-/// Read `version` from the nearest `tinox.toml`, if present. Same
-/// deliberately-loose shape as `read_project_name` (first `version =` line
-/// in the file, not scoped to `[package]`) -- matches existing convention.
-fn read_project_version() -> Option<String> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            for line in content.lines() {
-                let line = line.trim();
-                if let Some(rest) = line.strip_prefix("version") {
-                    let rest = rest.trim();
-                    if let Some(rest) = rest.strip_prefix('=') {
-                        let version = rest.trim().trim_matches('"').to_string();
-                        if !version.is_empty() {
-                            return Some(version);
-                        }
-                    }
-                }
-            }
-            return None;
-        }
-        if !dir.pop() { break; }
-    }
-    None
-}
-
 /// Container ports the compiled program listens on, plus optional image
 /// naming/base overrides -- purely build-time metadata for `tinox docker`.
 /// Setting `ports` here doesn't change runtime behavior (the program still
@@ -881,7 +689,11 @@ fn parse_toml_array(rest: &str) -> Vec<String> {
 
 /// Read the `[docker]` section from the nearest `tinox.toml`, if present.
 fn read_docker_config() -> Option<DockerConfig> {
-    let mut dir = std::env::current_dir().ok()?;
+    docker_config_from(&std::env::current_dir().ok()?)
+}
+
+fn docker_config_from(start: &Path) -> Option<DockerConfig> {
+    let mut dir = start.to_path_buf();
     loop {
         let toml_path = dir.join("tinox.toml");
         if toml_path.exists() {
@@ -936,73 +748,6 @@ fn read_docker_config() -> Option<DockerConfig> {
     None
 }
 
-/// Whether to compile in the dev-mode introspection API, and on which port.
-/// `enabled = true` alone is sufficient -- respected by `tinox build`/`run`
-/// too, not gated behind the `tinox dev` command specifically (see
-/// `compile_file`'s companion release-build warning for the safety net that
-/// decision needs instead).
-struct DevConfig {
-    enabled: bool,
-    port: u16,
-    /// Docker image tag for the tinox-devui dashboard `tinox dev` launches
-    /// alongside the compiled program. Defaults to `tinox-devui:latest`
-    /// (a locally built image, see the tinox-devui repo's README) --
-    /// override once a real registry tag exists.
-    devui_image: Option<String>,
-}
-
-impl Default for DevConfig {
-    fn default() -> Self {
-        DevConfig { enabled: false, port: 9090, devui_image: None }
-    }
-}
-
-/// Read the `[dev]` section from the nearest `tinox.toml`, if present.
-fn read_dev_config() -> Option<DevConfig> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            let mut in_dev = false;
-            let mut found = false;
-            let mut cfg = DevConfig::default();
-            for line in content.lines() {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_dev = line == "[dev]";
-                    if in_dev { found = true; }
-                    continue;
-                }
-                if !in_dev { continue; }
-                if let Some(rest) = line.strip_prefix("enabled") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    cfg.enabled = rest == "true";
-                } else if let Some(rest) = line.strip_prefix("port") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    if let Ok(p) = rest.parse::<u16>() {
-                        cfg.port = p;
-                    }
-                } else if let Some(rest) = line.strip_prefix("devui_image") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    let v = rest.trim_matches('"').to_string();
-                    if !v.is_empty() { cfg.devui_image = Some(v); }
-                }
-            }
-            return if found { Some(cfg) } else { None };
-        }
-        if !dir.pop() { break; }
-    }
-    None
-}
-
-/// Escapes `"` and `\` for embedding a Rust string as a JSON string value.
-/// Not a general JSON encoder -- just enough for the handful of
-/// tinox.toml-derived string values `build_dev_config_summary_json` embeds.
-fn json_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 /// Converts typecheck's per-route parameter bindings (@PathParam/
 /// @QueryParam/@PostParam/@HttpContext) into codegen's own duplicated
 /// shape -- same explicit-conversion-at-the-boundary convention already
@@ -1026,21 +771,8 @@ fn convert_route_params(
     }).collect()
 }
 
-/// Walks up from the current directory to find the nearest `tinox.toml`,
-/// returning its containing directory -- same search `read_dev_config`/
-/// `read_docker_config`/etc. already do, but returning the directory
-/// itself instead of a section's parsed contents (needed for the dev-mode
-/// introspection API's `/tests/run`, which needs the actual project root
-/// to hand to `tinox test`).
 fn find_project_root() -> Option<PathBuf> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        if dir.join("tinox.toml").exists() {
-            return Some(dir);
-        }
-        if !dir.pop() { break; }
-    }
-    None
+    pm::find_project_root()
 }
 
 /// Single-quotes `s` for safe embedding in a `/bin/sh -c` command string
@@ -1060,31 +792,42 @@ fn shell_quote(s: &str) -> String {
 /// binds to 127.0.0.1 -- connection strings routinely carry credentials,
 /// and there's no reason to bake those into the compiled binary's constant
 /// pool just to answer "what database am I using".
-fn build_dev_config_summary_json() -> String {
-    let docker = read_docker_config();
-    let db = read_database_config();
-    let metrics = read_metrics_config();
-    let startup_banner = read_startup_banner_config();
+fn build_dev_config_summary_json(project: &ProjectInputs) -> String {
+    let manifest = &project.manifest;
+    let docker = project.root.as_deref().and_then(docker_config_from);
+    let mut summary = serde_json::json!({
+        "docker": {"enabled": docker.is_some()},
+        "database": {"enabled": manifest.database.is_some()},
+        "metrics": {"enabled": manifest.metrics.enabled},
+        "startupBanner": manifest.startup.banner,
+    });
+    if let Some(config) = docker { summary["docker"]["ports"] = config.ports.into(); }
+    if let Some(db) = &manifest.database { summary["database"]["driver"] = db.driver.as_str().into(); }
+    if manifest.metrics.enabled { summary["metrics"]["path"] = manifest.metrics.path.as_str().into(); }
+    summary.to_string()
+}
 
-    let docker_json = match docker {
-        Some(d) => format!(
-            "{{\"enabled\":true,\"ports\":[{}]}}",
-            d.ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")
-        ),
-        None => "{\"enabled\":false}".to_string(),
+#[test]
+fn dev_summary_exposes_only_public_service_metadata() {
+    let inputs = ProjectInputs {
+        root: None,
+        manifest: pm::parse_manifest(r#"
+            [database]
+            driver = 'sqlite'
+            url = 'PRIVATE_DB_URL'
+            [metrics]
+            enabled = true
+            path = '/export'
+            [startup]
+            banner = false
+        "#).unwrap(),
     };
-    let db_json = match db {
-        Some(d) => format!("{{\"enabled\":true,\"driver\":\"{}\"}}", json_escape(&d.driver)),
-        None => "{\"enabled\":false}".to_string(),
-    };
-    let metrics_json = match metrics {
-        Some(path) => format!("{{\"enabled\":true,\"path\":\"{}\"}}", json_escape(&path)),
-        None => "{\"enabled\":false}".to_string(),
-    };
-
-    format!(
-        "{{\"docker\":{docker_json},\"database\":{db_json},\"metrics\":{metrics_json},\"startupBanner\":{startup_banner}}}"
-    )
+    let summary = build_dev_config_summary_json(&inputs);
+    assert!(!summary.contains("PRIVATE_DB_URL"));
+    let json: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(json["database"], serde_json::json!({"enabled": true, "driver": "sqlite"}));
+    assert_eq!(json["metrics"], serde_json::json!({"enabled": true, "path": "/export"}));
+    assert_eq!(json["startupBanner"], false);
 }
 
 /// Debian/Ubuntu runtime packages for the shared libraries `compile_ll_to_exe`
@@ -1131,7 +874,10 @@ fn docker_runtime_packages(boehm: bool, extra: &[String]) -> Vec<String> {
              [docker] builder for HTTP/3, or the host build."
         );
     }
-    let db_driver = read_database_config();
+    let db_driver = read_database_config().unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1)
+    });
     compute_runtime_packages(boehm, tls_enabled, db_driver.as_ref().map(|d| d.driver.as_str()), extra)
 }
 
@@ -1174,7 +920,10 @@ fn stage_source_build(
 
     let tls = std::env::var("TINOX_TLS").map(|v| v != "0" && v != "false").unwrap_or(true);
     let http3 = tls && std::env::var("TINOX_HTTP3").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
-    let db_driver = read_database_config().map(|d| d.driver);
+    let db_driver = read_database_config().unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1)
+    }).map(|d| d.driver);
 
     let ctx_dir = build_dir.join("ctx");
     let files = dockerfile::stage_source_context(&root, &ctx_dir.join("project"), &entry_rel, &cfg.include)
@@ -1313,7 +1062,7 @@ fn docker_build(args: &[String]) {
     // mode to fall back to.
     let input_file = match resolve_entry_file(&[]) {
         Some(f) => f,
-        None => return,
+        None => std::process::exit(1),
     };
 
     let cfg = read_docker_config().unwrap_or_default();
@@ -1722,7 +1471,7 @@ fn repl_compile_and_run(src: &str, turn: usize) -> Result<String, String> {
     // Same toolchain path as `tinox build`, so the REPL links whichever collector the
     // build would (Tinox GC by default) and shares the runtime flags and cache.
     let exe = format!("{}.out", tmp_base);
-    if let Err(failure) = compile_ll_to_exe(&ir_path, &exe, OptLevel::Debug) {
+    if let Err(failure) = compile_ll_to_exe(&ir_path, &exe, OptLevel::Debug, read_database_config()?.as_ref()) {
         let _ = fs::remove_file(&ir_path);
         return Err(format!("{failure}").lines().take(3).collect::<Vec<_>>().join("; "));
     }
@@ -1783,7 +1532,7 @@ fn db_command(args: &[String]) {
             _ => fail("usage: tinox db rollback --count N | --tag T (exactly one)".into()),
         }
     }
-    let Some(cfg) = read_database_config() else {
+    let Some(cfg) = read_database_config().unwrap_or_else(|e| fail(e)) else {
         fail("no [database] section with a driver in tinox.toml".to_string());
     };
     let dialect = migrate::Dialect::from_driver(&cfg.driver).unwrap_or_else(|e| fail(e));
@@ -1970,7 +1719,7 @@ fn dev_mode(args: &[String]) {
 
     let input_file = match resolve_entry_file(args) {
         Some(f) => f,
-        None => return,
+        None => std::process::exit(1),
     };
     let exe_name = format!(".tinox_dev_{}", std::process::id());
 
@@ -2026,8 +1775,12 @@ fn dev_mode(args: &[String]) {
     // dashboard container talks to the introspection API over HTTP, so it
     // doesn't need restarting when the compiled program itself is rebuilt
     // (a fresh curl/reconnect on the devui side sees the new routes fine).
-    if let Some(cfg) = read_dev_config().filter(|cfg| cfg.enabled) {
-        *devui_container.lock().unwrap() = launch_devui_container(&cfg);
+    match ProjectInputs::for_source(&input_file) {
+        Ok(project) if project.manifest.dev.enabled => {
+            *devui_container.lock().unwrap() = launch_devui_container(&project.manifest.dev);
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("[dev] cannot read dashboard settings: {e}"),
     }
 
     let cleanup = {
@@ -2126,9 +1879,9 @@ fn check(args: &[String]) {
     });
     let mut project = ProjectCheck::default();
     let check_one = |input: &str, project: &mut ProjectCheck| -> Result<(), Failure> {
-        prepare_program_covering(input, project).and_then(|(ast, _)| {
+        prepare_program_covering(input, project).and_then(|PreparedProgram { ast, inputs, .. }| {
             let ann = tinox_typecheck::annotations::process_annotations(&ast);
-            validate_program_annotations(&ast, &ann, input)?;
+            validate_program_annotations(&ast, &ann, input, inputs.manifest.database.as_ref())?;
             check_complexity(&ast, &mut project.complexity_warnings)?;
             for warning in ann.deprecated_warnings.iter().chain(&ann.shared_state_warnings) { eprintln!("warning: {warning}"); }
             Ok(())
@@ -3366,7 +3119,8 @@ fn compile_test_exe(source: &str, tests: &[tinox_typecheck::annotations::TestInf
     let base = Path::new(source).parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut visited = HashSet::new();
     if let Ok(c) = Path::new(source).canonicalize() { visited.insert(c); }
-    let (dep_dirs, missing_deps) = load_dep_dirs(&base)?;
+    let inputs = ProjectInputs::for_source(source)?;
+    let (dep_dirs, missing_deps) = inputs.dependencies()?;
     resolve_imports(&mut ast, &base, Path::new(source), &mut visited, &dep_dirs, &missing_deps)?;
     check_explicit_imports(Path::new(source), &dep_dirs, &missing_deps)?;
     synthesize_accessors(&mut ast, source)?;
@@ -3473,7 +3227,7 @@ fn compile_test_exe(source: &str, tests: &[tinox_typecheck::annotations::TestInf
         })
         .collect();
     cg.set_entity_entries(entity_entries_test);
-    let db_cfg_test = read_database_config();
+    let db_cfg_test = inputs.manifest.database;
     cg.set_db_url(db_cfg_test.as_ref().map(|c| c.url.clone()));
     cg.set_db_pool_size(db_cfg_test.as_ref().map(|c| c.pool as i64).unwrap_or(5));
     cg.set_migration_payload(test_migration_payload(db_cfg_test.as_ref()).map_err(|e| format!("changelog: {e}"))?);
@@ -3498,7 +3252,7 @@ fn compile_test_exe(source: &str, tests: &[tinox_typecheck::annotations::TestInf
     let ir = cg.into_ir();
     let ir_path = format!("{exe}.ll");
     fs::write(&ir_path, ir).map_err(|e| format!("write IR: {e}"))?;
-    Ok(compile_ll_to_exe(&ir_path, exe, OptLevel::Debug)?)
+    Ok(compile_ll_to_exe(&ir_path, exe, OptLevel::Debug, db_cfg_test.as_ref())?)
 }
 
 /// Returns the Tinox standard library directory.
@@ -3584,45 +3338,33 @@ fn runtime_c_path() -> Option<PathBuf> {
 /// `resolve_imports`'s use of the latter to distinguish "never declared"
 /// from "declared but `tinox install` wasn't run").
 fn load_dep_dirs(base_dir: &Path) -> Result<(Vec<PathBuf>, Vec<pm::MissingDep>), String> {
-    Ok(load_project_inputs(base_dir)?.dependencies)
+    ProjectInputs::load(base_dir)?.dependencies()
 }
 
 #[derive(Default)]
 struct ProjectInputs {
     root: Option<PathBuf>,
-    dependencies: (Vec<PathBuf>, Vec<pm::MissingDep>),
-    checked_exceptions: pm::CheckedExceptions,
+    manifest: pm::TinoxManifest,
 }
 
-// Read compiler pin, dependencies and language policy from one manifest.
-fn load_project_inputs(base_dir: &Path) -> Result<ProjectInputs, String> {
-    let Some(root) = pm::find_project_root_from(base_dir) else { return Ok(ProjectInputs::default()) };
-    let manifest = pm::read_root_manifest(&root)?;
-    Ok(ProjectInputs {
-        dependencies: pm::dependency_dirs(&root, &manifest)?,
-        checked_exceptions: manifest.language.checked_exceptions,
-        root: Some(root),
-    })
-}
+impl ProjectInputs {
+    fn load(base_dir: &Path) -> Result<Self, String> {
+        let Some(root) = pm::find_project_root_from(base_dir) else { return Ok(Self::default()) };
+        let manifest = pm::read_root_manifest(&root)?;
+        Ok(Self { manifest, root: Some(root) })
+    }
 
-/// `tinox.core` module names (artifactIds) declared in the nearest
-/// tinox.toml's `[[dependencies]]` -- fed into the generated program's
-/// startup banner via `CodeGen::set_loaded_modules`. Declared, not
-/// actually-imported: simpler and accurate enough (an unused declared
-/// dependency is already unusual, not the common case this needs to
-/// optimize for), and avoids threading resolved-import bookkeeping across
-/// the typecheck/codegen boundary just for a log line.
-fn loaded_tinox_core_modules(base_dir: &Path) -> Vec<String> {
-    pm::find_project_root_from(base_dir)
-        .and_then(|root| pm::read_manifest(&root).ok())
-        .map(|m| {
-            m.dependencies
-                .iter()
-                .filter(|d| d.group == "tinox.core")
-                .map(|d| d.artifact_id.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+    fn for_source(path: &str) -> Result<Self, String> {
+        let entry = Path::new(path).canonicalize().map_err(|e| format!("{path}: {e}"))?;
+        Self::load(entry.parent().unwrap_or(Path::new(".")))
+    }
+
+    fn dependencies(&self) -> Result<(Vec<PathBuf>, Vec<pm::MissingDep>), String> {
+        match &self.root {
+            Some(root) => pm::dependency_dirs(root, &self.manifest),
+            None => Ok(Default::default()),
+        }
+    }
 }
 
 /// Collects the names of every top-level `class`/`interface`/`enum` in a
@@ -5017,7 +4759,13 @@ fn is_unresolved_name_error(message: &str) -> bool {
     message.starts_with("undefined ") || message.starts_with("unresolved ")
 }
 
-fn prepare_program(input_path: &str) -> Result<(tinox_parser::SourceFile, tinox_typecheck::cache::CheckedProgram), Failure> {
+struct PreparedProgram {
+    ast: tinox_parser::SourceFile,
+    checked: tinox_typecheck::cache::CheckedProgram,
+    inputs: ProjectInputs,
+}
+
+fn prepare_program(input_path: &str) -> Result<PreparedProgram, Failure> {
     prepare_program_covering(input_path, &mut ProjectCheck::default())
 }
 
@@ -5035,7 +4783,7 @@ struct ProjectCheck {
 fn prepare_program_covering(
     input_path: &str,
     project: &mut ProjectCheck,
-) -> Result<(tinox_parser::SourceFile, tinox_typecheck::cache::CheckedProgram), Failure> {
+) -> Result<PreparedProgram, Failure> {
     let source =
         build_cache::read_to_string(input_path).map_err(|e| Failure::new("io", Some(input_path), None, format!("Failed to read file: {e}")))?;
 
@@ -5057,8 +4805,8 @@ fn prepare_program_covering(
     let entry = Path::new(input_path).canonicalize()
         .map_err(|e| Failure::new("io", Some(input_path), None, e.to_string()))?;
     visited.insert(entry.clone());
-    let inputs = load_project_inputs(entry.parent().unwrap_or(&base_dir))?;
-    let (dep_dirs, missing_deps) = inputs.dependencies;
+    let inputs = ProjectInputs::load(entry.parent().unwrap_or(&base_dir))?;
+    let (dep_dirs, missing_deps) = inputs.dependencies()?;
     resolve_imports(&mut ast, &base_dir, Path::new(input_path), &mut visited, &dep_dirs, &missing_deps)?;
     project.covered.extend(visited);
     // No "Import error:" prefix here: this pass reports more than import
@@ -5074,14 +4822,14 @@ fn prepare_program_covering(
     let checked = tinox_typecheck::cache::check_program_cached(&ast, project_root)
         .map_err(|e| Failure::errors(e.errors, "type", Some(input_path)))?;
     for warning in &checked.warnings { eprintln!("warning: {warning}"); }
-    if let Some(root) = inputs.root {
-        check_declared_exceptions(&ast, &root, inputs.checked_exceptions)?;
+    if let Some(root) = &inputs.root {
+        check_declared_exceptions(&ast, root, inputs.manifest.language.checked_exceptions)?;
     }
-    Ok((ast, checked))
+    Ok(PreparedProgram { ast, checked, inputs })
 }
 
 /// Validate program-wide annotation wiring before either consumer proceeds.
-fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tinox_typecheck::annotations::AnnotationProcessingResult, input_path: &str) -> Result<(), Failure> {
+fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tinox_typecheck::annotations::AnnotationProcessingResult, input_path: &str, database: Option<&DbConfig>) -> Result<(), Failure> {
     fn classes<'a>(decls: &'a [tinox_parser::Decl], names: &[&str], out: &mut Vec<&'a tinox_parser::Decl>) {
         for decl in decls {
             match &decl.node {
@@ -5208,8 +4956,7 @@ fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tin
     // #191, #531). A hard compile error otherwise, not a silent no-op. REQUIRES_NEW needs a
     // second connection, which SQLite's single serialized connection cannot provide.
     if !ann_result.transactional_methods.is_empty() {
-        let driver_cfg = read_database_config();
-        let driver = driver_cfg.as_ref().map(|c| c.driver.as_str()).unwrap_or("");
+        let driver = database.map(|c| c.driver.as_str()).unwrap_or("");
         if !matches!(driver, "postgres" | "mysql" | "sqlite") {
             let (class_name, method_name) = ann_result.transactional_methods.keys().next().unwrap();
             return Err(annotation_error(&[class_name.as_str()], format!(
@@ -5231,8 +4978,7 @@ fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tin
     // `DB::raw` is a plain call expression, not an annotation, so it is found
     // with a dedicated AST walk.
     if let Some((class_name, method_name)) = find_db_raw_usage(&ast.decls) {
-        let driver_cfg = read_database_config();
-        let driver = driver_cfg.as_ref().map(|c| c.driver.as_str()).unwrap_or("");
+        let driver = database.map(|c| c.driver.as_str()).unwrap_or("");
         if !matches!(driver, "postgres" | "mysql" | "sqlite") {
             return Err(annotation_error(&[class_name.as_str()], format!(
                 "'{class_name}.{method_name}' calls DB::raw(...), but [database] driver is {} -- \
@@ -5348,12 +5094,13 @@ fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tin
 }
 
 /// Shared in-memory lowering. Inspection stops here before native tools or artifacts.
-fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<CodeGen, Failure> {
-    let (ast, checked) = prepare_program(input_path)?;
-    let base_dir = Path::new(input_path).parent().unwrap_or(Path::new("."));
-    let loaded_modules = loaded_tinox_core_modules(base_dir);
-    let startup_banner_enabled = read_startup_banner_config();
-    let dev_config = read_dev_config().unwrap_or_default();
+fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<(CodeGen, Option<String>), Failure> {
+    let PreparedProgram { ast, checked, inputs } = prepare_program(input_path)?;
+    let manifest = &inputs.manifest;
+    let loaded_modules = manifest.dependencies.iter()
+        .filter(|d| d.group == "tinox.core").map(|d| d.artifact_id.clone()).collect();
+    let startup_banner_enabled = manifest.startup.banner;
+    let dev_config = &manifest.dev;
     if progress && dev_config.enabled && opt == OptLevel::Release {
         eprintln!(
             "warning: [dev] is enabled in a release build -- the dev UI introspection API \
@@ -5368,7 +5115,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
     let annotation_stage = tinox_common::frontend::Stage::new("annotations");
     let ann_result = tinox_typecheck::annotations::process_annotations(&ast);
     drop(annotation_stage);
-    validate_program_annotations(&ast, &ann_result, input_path)?;
+    validate_program_annotations(&ast, &ann_result, input_path, manifest.database.as_ref())?;
     check_complexity(&ast, &mut HashSet::new())?;
     if progress {
         for warning in ann_result.deprecated_warnings.iter().chain(&ann_result.shared_state_warnings) {
@@ -5595,7 +5342,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
         metric_entries,
         transactional_methods: ann_result.transactional_methods,
     });
-    codegen.set_metrics_config(read_metrics_config());
+    codegen.set_metrics_config(manifest.metrics.enabled.then(|| manifest.metrics.path.clone()));
     let entity_entries: Vec<tinox_codegen::EntityEntry> = ann_result.entity_entries
         .iter()
         .map(|e| tinox_codegen::EntityEntry {
@@ -5627,18 +5374,18 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
     codegen.set_amqp091_consumers(amqp091_consumers);
     codegen.set_http3_rest_controller(http3_rest_controller);
     codegen.set_tinoxui_apps(tinoxui_app.into_iter().collect());
-    let db_config_for_codegen = read_database_config();
+    let db_config_for_codegen = &manifest.database;
     codegen.set_db_url(db_config_for_codegen.as_ref().map(|c| c.url.clone()));
     codegen.set_db_pool_size(db_config_for_codegen.as_ref().map(|c| c.pool as i64).unwrap_or(5));
     codegen.set_migration_payload(migration_payload(db_config_for_codegen.as_ref())
         .map_err(|e| Failure::new("database", Some(input_path), None, format!("changelog: {e}")))?);
     if dev_config.enabled {
         codegen.set_dev_info(
-            read_project_name().unwrap_or_else(|| "app".to_string()),
-            read_project_version().unwrap_or_else(|| "0.0.0".to_string()),
+            manifest.package.as_ref().map(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "app".into()),
+            manifest.package.as_ref().map(|p| p.version.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "0.0.0".into()),
             env!("CARGO_PKG_VERSION").to_string(),
         );
-        codegen.set_dev_config_summary_json(build_dev_config_summary_json());
+        codegen.set_dev_config_summary_json(build_dev_config_summary_json(&inputs));
         // `tinox test` takes a single positional arg as a FILE path, not a
         // project directory (collect_test_files, main.rs) -- there's no
         // "run against this directory" flag, only "run with no args,
@@ -5648,7 +5395,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
         // discovery do the work, instead of passing the root as an
         // argument (which would make it try to read the directory itself
         // as a single test file and fail with "Is a directory").
-        let test_command = match (std::env::current_exe(), find_project_root()) {
+        let test_command = match (std::env::current_exe(), &inputs.root) {
             (Ok(exe), Some(root)) => format!(
                 "cd {} && {} test 2>&1",
                 shell_quote(&root.to_string_lossy()),
@@ -5665,7 +5412,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<C
         .check_undefined_callees()
         .map_err(|e| Failure::errors(e.errors, "codegen", Some(input_path)))?;
 
-    Ok(codegen)
+    Ok((codegen, inputs.manifest.database.map(|db| db.driver)))
 }
 
 fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<PathBuf, Failure> {
@@ -5675,9 +5422,9 @@ fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<Pa
     // Fail on an unsupported/non-native target before any work is done (#310).
     tinox_codegen::target::Target::resolve()
         .map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
-    let codegen = generate_program(input_path, opt, true)?;
+    let (codegen, driver) = generate_program(input_path, opt, true)?;
     let ir = codegen.into_ir();
-    let options = runtime_options().map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
+    let options = runtime_options(driver.as_deref()).map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
     let inputs = input_guard.snapshot();
     let flags: Vec<_> = options.flags.iter().map(String::as_str).collect();
     let link_flags: Vec<_> = options.link_flags.iter().map(String::as_str).collect();
@@ -5783,14 +5530,13 @@ struct RuntimeOptions {
     link_flags: Vec<String>,
 }
 
-fn runtime_options() -> Result<RuntimeOptions, String> {
+fn runtime_options(driver: Option<&str>) -> Result<RuntimeOptions, String> {
     // Reject unknown/non-native targets before any artifact is produced (#310).
     let target = tinox_codegen::target::Target::resolve()?;
     let runtime_src = runtime_c_path_result()?;
     let runtime_src = runtime_src.to_string_lossy().into_owned();
 
-    let db_cfg = read_database_config();
-    let db_driver = db_cfg.as_ref().map(|c| c.driver.as_str()).unwrap_or("");
+    let db_driver = driver.unwrap_or("");
 
     // Extra C flags from the environment, e.g. for sanitizer runs:
     // TINOX_CFLAGS="-fsanitize=address -g -DTINOX_NO_GC" (see make asan)
@@ -5898,8 +5644,8 @@ fn runtime_options() -> Result<RuntimeOptions, String> {
     })
 }
 
-fn compile_ll_to_exe(ir_path: &str, output_name: &str, opt: OptLevel) -> Result<(), Failure> {
-    compile_ll_to_exe_configured(ir_path, output_name, opt, &runtime_options()?, None)
+fn compile_ll_to_exe(ir_path: &str, output_name: &str, opt: OptLevel, database: Option<&DbConfig>) -> Result<(), Failure> {
+    compile_ll_to_exe_configured(ir_path, output_name, opt, &runtime_options(database.map(|db| db.driver.as_str()))?, None)
 }
 
 fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
@@ -6486,7 +6232,7 @@ mod structured_annotation_tests {
     fn websocket_rejects_http_request_scope() {
         let source = parse_frontend("@HttpRequestScoped @WebsocketEndpoint(\"/one\", 0) class Endpoint {}", None).unwrap();
         let annotations = tinox_typecheck::annotations::process_annotations(&source);
-        let failure = validate_program_annotations(&source, &annotations, "/tmp/Main.tnx").unwrap_err();
+        let failure = validate_program_annotations(&source, &annotations, "/tmp/Main.tnx", None).unwrap_err();
         assert!(failure.0[0].message.contains("cannot use @HttpRequestScoped"));
     }
 
@@ -6495,7 +6241,7 @@ mod structured_annotation_tests {
         let mut source = parse_frontend("@WebsocketEndpoint(\"/one\", 0) class First {}", None).unwrap();
         source.decls.extend(parse_frontend("@WebsocketEndpoint(\"/two\", 0) class Second {}", None).unwrap().decls);
         let annotations = tinox_typecheck::annotations::process_annotations(&source);
-        validate_program_annotations(&source, &annotations, "/tmp/Main.tnx").unwrap();
+        validate_program_annotations(&source, &annotations, "/tmp/Main.tnx", None).unwrap();
     }
 
     #[test]
@@ -6506,7 +6252,7 @@ mod structured_annotation_tests {
         stamp_file_identity(&mut second.decls, Path::new("/tmp/Second.tnx"));
         first.decls.extend(second.decls);
         let annotations = tinox_typecheck::annotations::process_annotations(&first);
-        let failure = validate_program_annotations(&first, &annotations, "/tmp/Main.tnx").unwrap_err();
+        let failure = validate_program_annotations(&first, &annotations, "/tmp/Main.tnx", None).unwrap_err();
         let diagnostic = &failure.0[0];
         assert_eq!(diagnostic.code, "TINOX-ANNOTATION");
         assert_eq!(diagnostic.file.as_deref(), Some("/tmp/First.tnx"));

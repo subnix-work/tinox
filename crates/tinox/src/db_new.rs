@@ -202,7 +202,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let description = description.filter(|s| !s.trim().is_empty()).ok_or(usage)?;
     let cfg =
-        crate::read_database_config().ok_or("no [database] section with a driver in tinox.toml")?;
+        crate::read_database_config()?.ok_or("no [database] section with a driver in tinox.toml")?;
     let path = crate::changelog_path(&cfg);
     // Follow existing symlinks, matching the migration loader's include resolution
     // and keeping an atomic update from replacing the link itself.

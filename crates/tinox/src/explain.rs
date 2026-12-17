@@ -48,7 +48,7 @@ fn explain(args: &[String]) -> Result<Explanation, Failure> {
             "No entry source found; specify a file or a project with tinox.toml",
         )
     })?;
-    let codegen = generate_program(&input, opt, false)?;
+    let (codegen, _) = generate_program(&input, opt, false)?;
     Ok(Explanation {
         schema_version: 1,
         kind: "bootstrap_explanation",
