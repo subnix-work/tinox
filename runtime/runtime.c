@@ -14977,6 +14977,17 @@ int64_t* jsonParse(const char* text) {
 static size_t fast_i64_write(int64_t val, char* buf);
 static void json_stringify_value(TinoxJsonValue* v, char** out, size_t* len, size_t* cap);
 
+// Shortest decimal form that parses back to exactly the same double (Bug 527). "%g" alone keeps
+// only six significant digits, so 48059.14 used to become 48059.1.
+static int json_format_double(char* buf, size_t size, double val) {
+    int n = 0;
+    for (int precision = 15; precision <= 17; precision++) {
+        n = snprintf(buf, size, "%.*g", precision, val);
+        if (strtod(buf, NULL) == val) break;
+    }
+    return n;
+}
+
 static void json_append(char** out, size_t* len, size_t* cap, const char* s, size_t slen) {
     while (*len + slen + 1 >= *cap) { *cap *= 2; *out = (char*)realloc(*out, *cap); }
     memcpy(*out + *len, s, slen);
@@ -15013,7 +15024,7 @@ static void json_stringify_value(TinoxJsonValue* v, char** out, size_t* len, siz
         case JSON_NULL:   json_append(out, len, cap, "null",  4); break;
         case JSON_BOOL:   json_append(out, len, cap, v->bool_val ? "true" : "false", v->bool_val ? 4 : 5); break;
         case JSON_INT:    n = snprintf(buf, sizeof(buf), "%lld", (long long)v->int_val); json_append(out, len, cap, buf, n); break;
-        case JSON_FLOAT:  n = snprintf(buf, sizeof(buf), "%g",   v->float_val); json_append(out, len, cap, buf, n); break;
+        case JSON_FLOAT:  n = json_format_double(buf, sizeof(buf), v->float_val); json_append(out, len, cap, buf, n); break;
         case JSON_STRING: json_append_str(out, len, cap, v->str_val ? v->str_val : ""); break;
         case JSON_INT_ARRAY: {
             json_append(out, len, cap, "[", 1);
@@ -15558,7 +15569,7 @@ void jsonBuilderAddFloat(char* handle, const char* key, double val) {
     JsonBuilder* b = (JsonBuilder*)handle;
     jb_key(b, key);
     char tmp[32];
-    int n = snprintf(tmp, sizeof(tmp), "%g", val);
+    int n = json_format_double(tmp, sizeof(tmp), val);
     jb_grow(b, (size_t)n);
     memcpy(b->buf + b->len, tmp, (size_t)n); b->len += (size_t)n;
 }
