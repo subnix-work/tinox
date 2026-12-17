@@ -1,0 +1,28 @@
+// dbPoolStat (#822): six transactions holding a connection for 100 ms on a pool of two must wait.
+import tinox.core.db
+import Holder
+
+class Main
+{
+    fnc work(h: Holder, job: Int64) -> Int64
+    {
+        return h.hold(job, 100)
+    }
+
+    fnc main() -> Int32
+    {
+        var h: Holder = Holder {}
+        var tasks: List<Task<Int64>> = []
+        for i in 0..6
+        {
+            tasks.push(spawn Main::work(h, i))
+        }
+        var sum = 0
+        for t in tasks
+        {
+            sum = sum + await t
+        }
+        println("sum=" + sum.toString() + " size=" + dbPoolStat(0).toString() + " in_use=" + dbPoolStat(1).toString() + " acquired=" + dbPoolStat(2).toString() + " waited=" + dbPoolStat(3).toString() + " wait_us=" + dbPoolStat(4).toString() + " wait_max_us=" + dbPoolStat(5).toString() + " peak=" + dbPoolStat(6).toString())
+        return 0
+    }
+}

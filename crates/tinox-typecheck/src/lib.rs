@@ -1017,6 +1017,10 @@ impl TypeChecker {
         symbols.functions.insert("executorStat".into(), FunctionSignature {
             params: vec![("executor".into(), ValueType::Int), ("counter".into(), ValueType::Int)], return_type: ValueType::Int,
         });
+        // PostgreSQL pool contention counters (#822).
+        symbols.functions.insert("dbPoolStat".into(), FunctionSignature {
+            params: vec![("counter".into(), ValueType::Int)], return_type: ValueType::Int,
+        });
         symbols.functions.insert("__executor_spawn".into(), FunctionSignature {
             params: vec![("executor".into(), ValueType::Int), ("task".into(), ValueType::Any)], return_type: ValueType::Any,
         });
@@ -5555,6 +5559,7 @@ mod tests {
         ok("class C { fnc f() -> String { return \"x\" } fnc g() -> Nothing { const t = spawn C::f()\ntaskCancel(t)\ntaskDetach(t) } }");
         // Bounded executors (#551): the task keeps its Task<T> type; the handle must be an Int64.
         ok("class C { fnc f() -> Int64 { return 1 } fnc g() -> Nothing { const ex = executorCreate(2, 8)\nconst t: Task<Int64> = spawn C::f() on ex\nconst r: Int64 = await t\nexecutorShutdown(ex, true)\nconst n: Int64 = executorStat(ex, 3) } }");
+        ok("class C { fnc g() -> Int64 { return dbPoolStat(3) } }");
         err_contains("class C { fnc f() -> Int64 { return 1 } fnc g() -> Nothing { const t = spawn C::f() on \"pool\" } }", "executor handle");
         err_contains("class C { fnc f() -> Nothing { taskCancel(42) } }", "Task");
         err_contains("class C { fnc f() -> Nothing { taskDetach(42) } }", "Task");

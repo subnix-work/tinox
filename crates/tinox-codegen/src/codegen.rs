@@ -2285,6 +2285,7 @@ impl CodeGen {
         writeln!(&mut self.ir, "declare i64 @executorCreate(i64, i64)").unwrap();
         writeln!(&mut self.ir, "declare void @executorShutdown(i64, i64)").unwrap();
         writeln!(&mut self.ir, "declare i64 @executorStat(i64, i64)").unwrap();
+        writeln!(&mut self.ir, "declare i64 @dbPoolStat(i64)").unwrap();
         writeln!(&mut self.ir, "declare i8* @tinox_task_spawn_on(i64, i8* (i8*)*, i8*)").unwrap();
         writeln!(&mut self.ir, "declare void @sleep_ms(i64)").unwrap();
         writeln!(&mut self.ir, "declare i64 @randomInt(i64, i64)").unwrap();
