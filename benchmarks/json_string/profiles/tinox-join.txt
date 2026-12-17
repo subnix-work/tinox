@@ -1,14 +1,18 @@
-8,841,618 (100.0%)  PROGRAM TOTALS
+19,761,875 (100.0%)  PROGRAM TOTALS
 Ir                  file:function
-1,689,341 (19.11%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/libc.so.6]
-1,431,291 (16.19%)  ???:local_allocate_small [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
-1,407,116 (15.91%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
-1,392,105 (15.74%)  ???:tinox_string_join [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
-1,008,000 (11.40%)  ???:tinox_int_to_string [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
-  983,508 (11.12%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
-  529,044 ( 5.98%)  ???:tinox_array_push [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
-  222,087 ( 2.51%)  benchmarks/json_string/Main.tnx:Main_reportJoin [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
-  168,000 ( 1.90%)  ???:local_allocate_trace.constprop.0 [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+5,680,374 (28.74%)  ???:local_scan [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+3,296,628 (16.68%)  ???:local_collect_from [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+1,690,379 ( 8.55%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/libc.so.6]
+1,451,305 ( 7.34%)  ???:local_allocate_small [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+1,406,772 ( 7.12%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
+1,392,105 ( 7.04%)  ???:tinox_string_join [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+1,095,255 ( 5.54%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
+1,008,000 ( 5.10%)  ???:tinox_int_to_string [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+  980,886 ( 4.96%)  ???:mark_drain [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+  803,523 ( 4.07%)  ???:span_mark [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+  529,044 ( 2.68%)  ???:tinox_array_push [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+  222,087 ( 1.12%)  benchmarks/json_string/Main.tnx:Main_reportJoin [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
+  180,000 ( 0.91%)  ???:local_allocate_trace.constprop.0 [<tmp>/json-string-prof-uzutzzgl/bench-tinox]
 -- Auto-annotated source: benchmarks/json_string/Main.tnx
 Ir              
 -- line 77 ----------------------------------------
@@ -16,7 +20,3 @@ Ir
      .                       s = s + o.id.toString() + ";" + o.customer + ";" + o.note + ";" + o.lines.len().toString() + "\n"
      .                   }
      .                   return s
-     .               }
-     .           
-     .               fnc reportJoin(c: Catalog) -> String
-     .               {

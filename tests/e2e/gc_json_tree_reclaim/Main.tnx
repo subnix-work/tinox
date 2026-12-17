@@ -1,0 +1,45 @@
+// Bug 529: the Tinox collector kept discarded JSON parse trees alive. A reference to the start of
+// slot i also marked slot i - 1 ("one-past-end of the neighbour"), and inside traced slabs the
+// falsely kept neighbour then kept its own tree, chaining garbage across generations. 100 parses
+// of a 400 KB document (about 2.5 MB of tree each), each briefly referenced from a List, used to
+// leave around 180 MB live after a full collection; now a few MB remain.
+// expect: parsed 100 trees, 2000 orders each
+// expect: bounded: true
+import tinox.core.json
+import tinox.core.debug
+
+class Main
+{
+    fnc document() -> String
+    {
+        var parts: List<String> = []
+        for i in 0..2000
+        {
+            parts.push("{\"id\":" + i.toString() + ",\"customer\":\"customer " + i.toString() + " Zoë\",\"note\":\"a note with some text in it\",\"total\":" + i.toString() + ".25,\"paid\":true,\"lines\":[{\"sku\":\"SKU-" + i.toString() + "\",\"qty\":3,\"price\":1.5},{\"sku\":\"X\",\"qty\":1,\"price\":2.0}]}")
+        }
+        return "{\"orders\":[" + parts.join(",") + "]}"
+    }
+
+    fnc keepBriefly(v: JsonValue) -> Int64
+    {
+        var holder: List<JsonValue> = []
+        holder.push(v)
+        return holder[0].getField("orders").len()
+    }
+
+    fnc main() -> Int32
+    {
+        const text = Main::document()
+        var orders: Int64 = 0
+        for i in 0..100
+        {
+            orders = Main::keepBriefly(Json::parse(text))
+        }
+        Debug::gcCollect()
+        Debug::gcCollect()
+        println("parsed 100 trees, " + orders.toString() + " orders each")
+        // One tree is about 2.5 MB; allow a few conservatively retained ones, not dozens.
+        println("bounded: " + (Debug::gcUsedEstimateBytes() < 32 * 1024 * 1024).toString())
+        return 0
+    }
+}
