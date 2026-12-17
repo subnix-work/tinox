@@ -1,0 +1,20 @@
+// Stateful WebSocket reference service (#827): see README.md.
+//
+// @Service gives the coordinated lifecycle: SIGTERM/SIGINT stops accepting, closes the open
+// connections (each one runs @OnClose), then runs SessionStore's @OnStop and exits.
+import SessionEndpoint
+
+@Service(10000, 5000)
+class Main
+{
+    fnc main() -> Int32
+    {
+        while (serviceBoundPort(0) < 0)
+        {
+            sleep(1)
+        }
+        println("listening " + serviceBoundPort(0).toString())
+        serviceAwaitShutdown()
+        return 0
+    }
+}
