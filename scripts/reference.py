@@ -86,11 +86,46 @@ def spec_candidates(block):
     yield '\n'.join(decls) + '\n' + wrap % indent('\n'.join(stmts), '        ')
 
 
+def check_spec_release(text, version):
+    releases = re.findall(r'^\*\*Compiler release:\*\* (.+)$', text, re.M)
+    if releases != [version]:
+        raise ValueError(f'docs/SPEC.md: expected one compiler release {version}, found {releases}')
+
+
+def check_spec_entries(root, binary, text):
+    """Build the actual Main snippet and CLI example outside the checkout."""
+    section = text.partition('### Entry Point (')[2].split('\n### ', 1)[0]
+    entry = re.search(r'^```tinox\n(.*?)^```', section, re.S | re.M)
+    if not entry or '../examples/GreetCommand.tnx' not in section:
+        raise ValueError('docs/SPEC.md: missing Main or GreetCommand example')
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        (work / 'Main.tnx').write_text(entry[1])
+        shutil.copyfile(root / 'examples/GreetCommand.tnx', work / 'GreetCommand.tnx')
+        for source, output, args, expected in [
+            ('Main.tnx', 'hello', [], 'Hello!\n'),
+            ('GreetCommand.tnx', 'greet', ['--name', 'Tinox'], 'Hello, Tinox!\n'),
+        ]:
+            run(binary, 'build', source, '-o', output, cwd=work)
+            actual = run(work / output, *args, cwd=work)
+            if actual != expected:
+                raise ValueError(f'{source}: expected {expected!r}, got {actual!r}')
+
+        (work / 'Library.tnx').write_text('class Library { fnc value() -> Int32 { return 1 } }\n')
+        run(binary, 'check', 'Library.tnx', cwd=work)
+        result = subprocess.run([binary, 'build', 'Library.tnx', '-o', 'missing'],
+                                cwd=work, text=True, capture_output=True, timeout=120)
+        if result.returncode == 0 or 'TINOX-ENTRY' not in result.stderr or (work / 'missing').exists():
+            raise ValueError(f'expected TINOX-ENTRY without an executable, got {result.stderr!r}')
+
+
 def check_spec_snippets(root, binary):
     """Every ```tinox block in docs/SPEC.md must parse (#470): `tinox fmt`
     parses without type-checking, so illustrative names are fine but invalid
     syntax such as `val` is not."""
     text = (root / 'docs/SPEC.md').read_text()
+    check_spec_release(text, json.loads(run(binary, 'reference'))['compiler_version'])
+    check_spec_entries(root, binary, text)
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         probe = Path(tmp) / 'Snippet.tnx'

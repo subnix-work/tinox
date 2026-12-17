@@ -14,10 +14,10 @@
 // endpoint (like Jakarta EE's @RolesAllowed), not something read from
 // the environment.
 //
-// See README.md for how to start Keycloak, obtain a token, and call this
-// endpoint. No main() needed here -- the compiler auto-generates one for
-// any file with @GET/@POST/etc.-annotated routes (see tinox run/build's
-// TINOX_PORT env var to pick a listen port at build time).
+// A REST application must import this controller from its own Main.tnx.
+// The compiler registers the route alongside Main.main(). Building this
+// controller alone fails with TINOX-ENTRY. The browser login application
+// in this directory has a separate entry and does not import this route.
 
 import tinox.core.http_server
 import tinox.core.rest.server

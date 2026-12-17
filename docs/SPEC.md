@@ -1,14 +1,12 @@
 # Tinox Programming Language Specification
 
-**Compiler release:** 2.9.10
-**Status:** Actively developed — self-hosting tooling (LSP, `tinox fmt`, package
-registry client, dev dashboard) and 70+ documented bugfixes deep, not an early
-draft. The release metadata was updated on 2026-11-28; the feature inventory
-was not exhaustively revalidated line by line for 2.9.10. Treat cited fixtures
-and explicit limitation notes as the evidence boundary; this specification is
-not a claim of complete language-conformance verification. Concurrency and
-protocol capability summaries should be tied to working fixtures, with remaining
-limits distinguished from implemented features.
+**Compiler release:** 2.9.11
+
+**Verification scope** — The reference links executable fixtures where
+available. `make docs-check` checks this release against the compiler, parses
+the Tinox snippets and builds and runs the two entry paths described below.
+Other examples can contain illustrative names. Parsing alone establishes
+neither type correctness nor full language conformance.
 
 ---
 
@@ -25,6 +23,19 @@ through a hand-emitted LLVM IR backend to native executables, linked
 against a C runtime (`runtime/runtime.c`) that provides automatic
 garbage collection, real POSIX-thread concurrency, and the HTTP/WebSocket/
 AMQP/TLS primitives the stdlib annotations build on.
+
+### Supported targets
+
+The compiler builds native Linux executables on x86-64 (`x86_64`) and ARM64
+(`aarch64`). `TINOX_TARGET` defaults to the host. An unknown target or a
+different architecture fails before linking. See [target selection](../crates/tinox-codegen/src/target.rs)
+and the [native and negative tests](../crates/tinox/tests/target_selection.rs).
+
+On both glibc targets debug and release builds default to the conservative,
+non-moving Tinox collector. `TINOX_GC=boehm` selects Boehm. Sanitizer builds
+using `-DTINOX_NO_GC` disable collection and reject an explicit
+`TINOX_GC=tinox`. The [ARM64 coverage matrix](arm64.md) describes the
+platform-specific stack and register handling and the limits of native CI.
 
 ## Lexical Structure
 
@@ -348,13 +359,9 @@ const user: User = User { id: 1, name: "Alice" }
 
 ### Entry Point (`class Main`)
 
-**Since 2026-08-09, every program built via `tinox build`/`tinox run`
-needs a `class Main { fnc main() -> Int32 { ... } }`** in the entry
-file — a plain top-level `fn main()` is no longer the entry point and is
-a hard compile error if `class Main` is missing (with one exception:
-`main()` no longer even needs to be defined by hand for annotation-only
-programs — see [Auto-Run Programs](#auto-run-annotations--auto-run-programs)
-below).
+For an ordinary executable, put `class Main` and its static
+`fnc main() -> Int32` in `Main.tnx`. The following program prints `Hello!`
+and exits with status zero. Free functions cannot supply the entry point.
 
 ```tinox
 class Main
@@ -367,10 +374,22 @@ class Main
 }
 ```
 
-Exempt from this requirement: `@Command` CLI programs (their own argv
-dispatch generates their own entry point) and `tinox test` (its own
-test-runner entry). `tinox check` only type-checks and never invokes
-codegen, so it is unaffected either way.
+An [auto-run component](#auto-run-annotations--auto-run-programs) such as
+an annotated REST controller still needs the application entry. Import the
+controller from `Main.tnx`. See [the REST example](../examples/rest_auto/Main.tnx).
+A well-typed library class alone passes `tinox check`, but building it as an
+executable without an entry produces `TINOX-ENTRY`.
+
+An `@Command` CLI has its own generated argument dispatcher. For example,
+run these commands from the repository root with [GreetCommand.tnx](../examples/GreetCommand.tnx).
+
+```sh
+tinox build examples/GreetCommand.tnx -o greet
+./greet --name Tinox
+```
+
+The command prints `Hello, Tinox!` without a `Main` class. Separately,
+`tinox test` generates its own test runner.
 
 ### Class Declarations
 
@@ -926,8 +945,8 @@ call, never cached).
 A class with `@Http3RestController`/`@WebsocketEndpoint`/
 `@Amqp10Consumer`/`@Amqp091Consumer`, or a class with plain `@GET`/etc.
 routes, is an "auto-run component" — the compiler spawns it on its own
-thread automatically at startup, alongside `class Main.main()` if one
-exists. Multiple different auto-run kinds can coexist in the same
+thread at startup. The application bootstrap calls `Main.main()` and joins
+the component threads. Multiple different auto-run kinds can coexist in the same
 program (e.g. a REST controller and a WebSocket endpoint together). Every
 compiled program with at least one auto-run endpoint prints a startup
 banner (loaded modules, registered endpoints, boot time) unless
@@ -1009,9 +1028,22 @@ for row in rows
 - A statement without a result set (`INSERT`/`UPDATE`/`DELETE`/DDL) returns an
   empty list; the affected-row count is not exposed. Values arrive as text and
   are never truncated (MySQL no longer cuts values at 511 bytes). A rejected
-  statement aborts the program with the driver's error on every driver.
+  statement follows the exception rules above.
 - MySQL: a `NULL` column is now reported as NULL by the driver layer (it used to
   read as an empty string), which `DB::raw` and the ORM both see.
+
+The [portable SQL fixture](../tests/fixtures/db_raw_portable/Main.tnx) runs
+missing-table queries in two modes. With `MODE=catch` it catches the
+driver error as a `String`, runs another query and exits successfully. With
+`MODE=fail` it leaves the error uncaught and exits unsuccessfully with a
+diagnostic. The [SQLite and MySQL tests](../crates/tinox/tests/db_raw_portable.rs)
+check both outcomes. The [PostgreSQL test](../crates/tinox/tests/db_statement_errors.rs)
+also checks connection reuse and rollback using an independent client.
+Run the fixtures with SQLite, Docker and psql available.
+
+```sh
+scripts/check-no-skips.sh --profile ci -p tinox --test db_raw_portable --test db_statement_errors
+```
 
 ---
 

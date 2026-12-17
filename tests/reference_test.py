@@ -11,6 +11,13 @@ SPEC.loader.exec_module(reference)
 
 
 class ReferenceChecks(unittest.TestCase):
+    def test_spec_release_is_present_unique_and_current(self):
+        heading = '**Compiler release:** 1.2.3\n'
+        reference.check_spec_release(heading, '1.2.3')
+        for text in ['', heading * 2, heading.replace('1.2.3', '1.2.2')]:
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'compiler release'):
+                reference.check_spec_release(text, '1.2.3')
+
     def test_bundled_and_extended_release_manifests_resolve_their_own_sources(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

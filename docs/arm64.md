@@ -11,7 +11,7 @@ Found by reading `runtime/runtime.c`, `runtime/runtime.h` and `crates/tinox-code
 
 | Area | x86-only assumption? | Notes |
 |---|---|---|
-| Inline assembly / intrinsics (`asm`, `rdtsc`, `cpuid`, `_mm_*`, `ucontext` register access) | none found | the runtime has no architecture-specific code paths |
+| Tinox GC stack pointer and marking loop | separate implementations | [runtime.c](../runtime/runtime.c) reads `%rsp` on x86-64 and `sp` on ARM64. Mark workers use the x86 pause intrinsic or ARM64 `yield` while spinning. |
 | Plain `char` signedness | not assumed | plain `char` is unsigned on aarch64 and signed on x86-64; no `char`-sign dependent comparison compiles to a different result (checked with `-Wtype-limits` / `-Wtautological-*` under `-funsigned-char`) |
 | `long double` (JSON range validation) | differs | 80-bit x87 on x86-64, IEEE binary128 (software) on aarch64; used only for comparing numbers, results are the same for any `int64`/`double` input |
 | `__int128` (file mtime in nanoseconds) | none | supported by clang on both |
@@ -20,6 +20,13 @@ Found by reading `runtime/runtime.c`, `runtime/runtime.h` and `crates/tinox-code
 | Varargs / struct passing in generated calls and FFI (`extern fn`) | per ABI | AAPCS64 differs from SysV: covered by the FFI and native-link tests |
 | Native libraries (libpq, libsqlite3, libmariadb, OpenSSL, zlib, ngtcp2/nghttp3) | package availability | HTTP/3 needs ngtcp2/nghttp3, not provisioned in the Debian builder (see `docs/docker.md`) |
 | Container image execution | per image | Docker images are per-architecture; the builder image builds on an ARM64 host without changes |
+
+The [collector selector](../crates/tinox/src/main.rs) defaults to Tinox GC
+on both Linux glibc targets. It uses `getcontext` for the collecting thread
+and the kernel signal frame on parked threads. The collector reserves
+`SIGUSR2` and requires it to remain unblocked. Select `TINOX_GC=boehm`
+to use Boehm instead. The [collector contract](../benchmarks/local_gc/README.md)
+describes the roots and limits.
 
 ## What is verified, and by which lane
 
@@ -40,7 +47,7 @@ long-running fuzz/ASan deep checks.
   `matrix` suites pass with the runtime compiled under `TINOX_CFLAGS=-funsigned-char` (aarch64's `char`). A proxy for one
   hazard class, not a substitute for the hardware.
 * The `arm64-services` lane has **run green on real ARM64 hardware** (GitHub `ubuntu-24.04-arm`, `aarch64-unknown-linux-gnu`,
-  first recorded on the PR #637 run, 2026-11-06, again on every later run): the database, executor, thread-root, FFI,
+  first recorded on the PR #637 run, 2026-11-06): the database, executor, thread-root, FFI,
   native-link and body-limit suites and the container source-build suite all passed, with `scripts/check-no-skips.sh`
   failing the lane on any skipped test. Published support claims may therefore say: "ARM64: build, codegen, e2e, SQLite,
   MySQL and PostgreSQL (raw and transactional), executor/task scopes, foreign threads, FFI, HTTP/1 limits and container
