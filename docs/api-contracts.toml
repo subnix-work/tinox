@@ -1,0 +1,177 @@
+# Machine-readable public library contracts (#805). docs/api-contracts.md explains the families and
+# the migration policy; scripts/api_contracts.py checks this file against the signatures the compiler
+# exports (`tinox describe`), in `make docs-check`.
+#
+# Every public member of a listed class must have an entry, and each entry's signature must equal
+# the exported one. A new or changed public member therefore needs a classification here before CI
+# passes.
+#
+# contract: one or more of the families below, in the order a caller meets them.
+#   absence          a legitimate "no value" (Option, nullable T?, a documented false/empty answer)
+#   recoverable      an expected failure returned as a value (IoResult, Result, a domain outcome)
+#   typed-exception  a documented, catchable typed error (@Throws class)
+#   string-exception a catchable String throw (legacy exception form)
+#   termination      a runtime abort the caller cannot catch
+#   sentinel         legacy: a failure is reported as an ordinary-looking value and its cause is lost
+#   infallible       no failure path beyond allocation
+#
+# The other fields describe mutation, ownership of the result, thread safety, blocking and
+# cancellation. "unknown" is allowed only together with `follow_up`, naming the issue that resolves it.
+# Class-level `defaults` apply to every member that does not set the field itself.
+
+[[class]]
+symbol = "tinox.core.collections.Stack"
+source = "crates/tinox-core/tinox/core/collections/Stack.tnx"
+area = "collections"
+defaults = { thread_safety = "not synchronized: confine to one task or guard it", blocking = "no", cancellation = "not a cancellation point", mutation = "none", ownership = "n/a" }
+members = [
+  { name = "data", signature = "package var data: List<T>", contract = ["infallible"], notes = "exposed backing list: writes bypass the Stack API and alias its contents" },
+  { name = "new", signature = "package fn new() -> Stack<T>", contract = ["infallible"], ownership = "new, caller-owned container" },
+  { name = "push", signature = "package fn push(value: T) -> Nothing", contract = ["infallible"], mutation = "receiver: appends", ownership = "stores the value itself (class values are shared, not copied)" },
+  { name = "pop", signature = "package fn pop() -> T", contract = ["typed-exception"], failure = "EmptyCollectionError when empty", mutation = "receiver: removes the top element", ownership = "returns the stored element itself" },
+  { name = "peek", signature = "package fn peek() -> T", contract = ["typed-exception"], failure = "EmptyCollectionError when empty", ownership = "returns the stored element itself" },
+  { name = "isEmpty", signature = "package fn isEmpty() -> Bool", contract = ["infallible"] },
+  { name = "size", signature = "package fn size() -> Int64", contract = ["infallible"] },
+]
+
+[[class]]
+symbol = "tinox.core.collections.Queue"
+source = "crates/tinox-core/tinox/core/collections/Queue.tnx"
+area = "collections"
+defaults = { thread_safety = "not synchronized: confine to one task or guard it", blocking = "no", cancellation = "not a cancellation point", mutation = "none", ownership = "n/a" }
+members = [
+  { name = "data", signature = "package var data: List<T>", contract = ["infallible"], notes = "exposed backing list: writes bypass the Queue API and alias its contents" },
+  { name = "new", signature = "package fn new() -> Queue<T>", contract = ["infallible"], ownership = "new, caller-owned container" },
+  { name = "enqueue", signature = "package fn enqueue(value: T) -> Nothing", contract = ["infallible"], mutation = "receiver: appends", ownership = "stores the value itself (class values are shared, not copied)" },
+  { name = "dequeue", signature = "package fn dequeue() -> T", contract = ["typed-exception"], failure = "EmptyCollectionError when empty", mutation = "receiver: removes the front element (O(n) shift)", ownership = "returns the stored element itself" },
+  { name = "peek", signature = "package fn peek() -> T", contract = ["typed-exception"], failure = "EmptyCollectionError when empty", ownership = "returns the stored element itself" },
+  { name = "isEmpty", signature = "package fn isEmpty() -> Bool", contract = ["infallible"] },
+  { name = "size", signature = "package fn size() -> Int64", contract = ["infallible"] },
+]
+
+[[class]]
+symbol = "tinox.core.set.Set"
+source = "crates/tinox-core/tinox/core/set/Set.tnx"
+area = "collections"
+defaults = { thread_safety = "not synchronized: confine to one task or guard it", blocking = "no", cancellation = "not a cancellation point", mutation = "none", ownership = "n/a" }
+members = [
+  { name = "items", signature = "package var items: List<T>", contract = ["infallible"], notes = "exposed backing list: writes can introduce duplicates" },
+  { name = "new", signature = "package fn new() -> Set<T>", contract = ["infallible"], ownership = "new, caller-owned container" },
+  { name = "add", signature = "package fn add(set: Set<T>, item: T) -> Nothing", contract = ["infallible"], mutation = "argument `set`: appends when absent (== equality)", ownership = "stores the item itself" },
+  { name = "remove", signature = "package fn remove(set: Set<T>, item: T) -> Bool", contract = ["absence"], failure = "false when the item is not present", mutation = "argument `set`: removes the item" },
+  { name = "contains", signature = "package fn contains(set: Set<T>, item: T) -> Bool", contract = ["infallible"] },
+  { name = "size", signature = "package fn size(set: Set<T>) -> Int64", contract = ["infallible"] },
+  { name = "isEmpty", signature = "package fn isEmpty(set: Set<T>) -> Bool", contract = ["infallible"] },
+  { name = "union", signature = "package fn union(a: Set<T>, b: Set<T>) -> Set<T>", contract = ["infallible"], ownership = "new container, elements shared with the inputs (shallow)" },
+  { name = "intersection", signature = "package fn intersection(a: Set<T>, b: Set<T>) -> Set<T>", contract = ["infallible"], ownership = "new container, elements shared with the inputs (shallow)" },
+  { name = "difference", signature = "package fn difference(a: Set<T>, b: Set<T>) -> Set<T>", contract = ["infallible"], ownership = "new container, elements shared with the inputs (shallow)" },
+  { name = "isSubsetOf", signature = "package fn isSubsetOf(a: Set<T>, b: Set<T>) -> Bool", contract = ["infallible"] },
+]
+
+[[class]]
+symbol = "tinox.core.cache.Cache"
+source = "crates/tinox-core/tinox/core/cache/Cache.tnx"
+area = "collections"
+defaults = { thread_safety = "not synchronized: a cache shared between tasks needs a lock", blocking = "no", cancellation = "not a cancellation point", mutation = "none", ownership = "n/a" }
+members = [
+  { name = "data", signature = "package var data: Map<K, V>", contract = ["infallible"], notes = "exposed backing map: writes desynchronize the eviction order" },
+  { name = "maxSize", signature = "package var maxSize: Int64", contract = ["infallible"] },
+  { name = "accessOrder", signature = "package var accessOrder: List<K>", contract = ["infallible"] },
+  { name = "new", signature = "package fn new(maxSize: Int64) -> Cache<K, V>", contract = ["infallible"], ownership = "new, caller-owned cache", notes = "maxSize < 1 is accepted here but makes the first set() terminate" },
+  { name = "get", signature = "package fn get(cache: Cache<K, V>, key: K) -> Option<V>", contract = ["absence"], failure = "None when the key is absent", mutation = "argument `cache`: marks the key most recently used", ownership = "returns the stored value itself" },
+  { name = "set", signature = "package fn set(cache: Cache<K, V>, key: K, value: V) -> Nothing", contract = ["termination"], failure = "runtime abort (index out of bounds) when maxSize < 1", mutation = "argument `cache`: inserts or replaces, evicts the least recently used entry when full", ownership = "stores the value itself" },
+  { name = "remove", signature = "package fn remove(cache: Cache<K, V>, key: K) -> Bool", contract = ["absence"], failure = "false when the key is absent", mutation = "argument `cache`: removes the key" },
+  { name = "clear", signature = "package fn clear(cache: Cache<K, V>) -> Nothing", contract = ["infallible"], mutation = "argument `cache`: removes every entry" },
+  { name = "touch", signature = "package fn touch(cache: Cache<K, V>, key: K) -> Nothing", contract = ["infallible"], mutation = "argument `cache`: marks the key most recently used" },
+]
+
+[[class]]
+symbol = "tinox.core.cache.LruCache"
+source = "crates/tinox-core/tinox/core/cache/LruCache.tnx"
+area = "collections"
+defaults = { thread_safety = "not synchronized: a cache shared between tasks needs a lock", blocking = "no", cancellation = "not a cancellation point", mutation = "none", ownership = "n/a" }
+members = [
+  { name = "cache", signature = "package var cache: Cache<K, V>", contract = ["infallible"] },
+  { name = "new", signature = "package fn new(maxSize: Int64) -> LruCache<K, V>", contract = ["infallible"], ownership = "new, caller-owned cache", notes = "same maxSize < 1 hazard as Cache" },
+  { name = "get", signature = "package fn get(cache: LruCache<K, V>, key: K) -> Option<V>", contract = ["absence"], failure = "None when the key is absent", mutation = "argument `cache`: marks the key most recently used", ownership = "returns the stored value itself" },
+  { name = "set", signature = "package fn set(cache: LruCache<K, V>, key: K, value: V) -> Nothing", contract = ["termination"], failure = "runtime abort when maxSize < 1 (see Cache.set)", mutation = "argument `cache`: inserts or replaces, evicts when full", ownership = "stores the value itself" },
+]
+
+[[class]]
+symbol = "tinox.core.fs.Fs"
+source = "crates/tinox-core/tinox/core/fs/Fs.tnx"
+area = "filesystem"
+defaults = { thread_safety = "no shared Tinox state; concurrent calls on the same path race at the OS level", blocking = "yes: synchronous filesystem I/O on the calling thread", cancellation = "not a cancellation point; a running call finishes", mutation = "none", ownership = "new, caller-owned result" }
+members = [
+  { name = "tryReadFile", signature = "package fn tryReadFile(path: String) -> IoResult<String>", contract = ["recoverable"], failure = "IoFailure with operation, target, code and cause; a missing file is a failure, an empty file is Ok(\"\")" },
+  { name = "mutationResult", signature = "package fn mutationResult(data: List<String>) -> IoResult<Bool>", contract = ["infallible"], notes = "internal helper exported by accident; not part of the supported API" },
+  { name = "tryWriteFile", signature = "package fn tryWriteFile(path: String, text: String) -> IoResult<Bool>", contract = ["recoverable"], failure = "IoFailure including write and close errors; not atomic", mutation = "filesystem: replaces the file" },
+  { name = "tryAppendFile", signature = "package fn tryAppendFile(path: String, text: String) -> IoResult<Bool>", contract = ["recoverable"], failure = "IoFailure including write and close errors", mutation = "filesystem: appends" },
+  { name = "tryCopyFile", signature = "package fn tryCopyFile(from: String, to: String) -> IoResult<Bool>", contract = ["recoverable"], failure = "IoFailure; never removes the source", mutation = "filesystem: writes the destination" },
+  { name = "tryMoveFile", signature = "package fn tryMoveFile(from: String, to: String) -> IoResult<Bool>", contract = ["recoverable"], failure = "IoFailure; EXDEV is reported, no copy/delete fallback", mutation = "filesystem: atomic rename" },
+  { name = "tryDeleteFile", signature = "package fn tryDeleteFile(path: String) -> IoResult<Bool>", contract = ["recoverable"], failure = "IoFailure", mutation = "filesystem: removes the file" },
+  { name = "readFile", signature = "package fn readFile(path: String) -> String", contract = ["sentinel"], failure = "\"\" for a missing or unreadable file, indistinguishable from an empty file", follow_up = "#807", notes = "migrate to tryReadFile" },
+  { name = "writeFile", signature = "package fn writeFile(path: String, content: String) -> Nothing", contract = ["typed-exception"], failure = "IoError", mutation = "filesystem: replaces the file" },
+  { name = "appendFile", signature = "package fn appendFile(path: String, content: String) -> Nothing", contract = ["sentinel"], failure = "failures are discarded (returns normally even when the directory does not exist)", mutation = "filesystem: appends", follow_up = "#807", notes = "migrate to tryAppendFile" },
+  { name = "deleteFile", signature = "package fn deleteFile(path: String) -> Nothing", contract = ["sentinel"], failure = "failures are discarded, including a missing file", mutation = "filesystem: removes the file", follow_up = "#807", notes = "migrate to tryDeleteFile" },
+  { name = "copyFile", signature = "package fn copyFile(src: String, dest: String) -> Nothing", contract = ["sentinel", "typed-exception"], failure = "an unreadable or missing source is copied as an empty file; IoError only for the write", mutation = "filesystem: writes the destination", follow_up = "#807", notes = "migrate to tryCopyFile" },
+  { name = "moveFile", signature = "package fn moveFile(src: String, dest: String) -> Nothing", contract = ["sentinel", "typed-exception"], failure = "copies through readFile and then deletes the source: an unreadable source becomes an empty destination and is deleted", mutation = "filesystem: writes the destination, deletes the source", follow_up = "#807", notes = "data-loss hazard; migrate to tryMoveFile" },
+  { name = "listDirectory", signature = "package fn listDirectory(path: String) -> List<String>", contract = ["sentinel"], failure = "an empty list for a missing or unreadable directory", follow_up = "#807", notes = "listEntries reports failures" },
+  { name = "createDirectory", signature = "package fn createDirectory(path: String) -> Nothing", contract = ["typed-exception"], failure = "IoError", mutation = "filesystem: creates the directory" },
+  { name = "createDirectories", signature = "package fn createDirectories(path: String) -> Nothing", contract = ["typed-exception"], failure = "IoError; an existing directory is success", mutation = "filesystem: creates missing parents" },
+  { name = "deleteDirectory", signature = "package fn deleteDirectory(path: String) -> Nothing", contract = ["typed-exception"], failure = "IoError, including a non-empty directory", mutation = "filesystem: removes the empty directory" },
+  { name = "stat", signature = "package fn stat(path: String) -> FileInfo?", contract = ["absence", "typed-exception"], failure = "null for ENOENT/ENOTDIR, IoError for every other failure" },
+  { name = "decodeInfo", signature = "package fn decodeInfo(data: List<String>, offset: Int64) -> FileInfo", contract = ["infallible"], notes = "internal helper exported by accident; not part of the supported API" },
+  { name = "isDirectory", signature = "package fn isDirectory(path: String) -> Bool", contract = ["absence", "typed-exception"], failure = "false when missing; IoError from stat for other failures" },
+  { name = "isFile", signature = "package fn isFile(path: String) -> Bool", contract = ["absence", "typed-exception"], failure = "false when missing; IoError from stat for other failures" },
+  { name = "isSymlink", signature = "package fn isSymlink(path: String) -> Bool", contract = ["absence", "typed-exception"], failure = "false when missing; IoError from stat for other failures" },
+  { name = "listEntries", signature = "package fn listEntries(path: String) -> List<FileInfo>", contract = ["typed-exception"], failure = "IoError" },
+  { name = "rename", signature = "package fn rename(from: String, to: String) -> Nothing", contract = ["typed-exception"], failure = "IoError", mutation = "filesystem: atomic rename" },
+  { name = "deleteDirectoryRecursive", signature = "package fn deleteDirectoryRecursive(path: String) -> Nothing", contract = ["typed-exception"], failure = "IoError; does not follow symbolic links", mutation = "filesystem: removes the tree" },
+  { name = "realPath", signature = "package fn realPath(path: String) -> String", contract = ["typed-exception"], failure = "IoError" },
+  { name = "homeDirectory", signature = "package fn homeDirectory() -> String", contract = ["typed-exception"], failure = "IoError", blocking = "no" },
+]
+
+[[class]]
+symbol = "tinox.core.http_server.HttpRequest"
+source = "crates/tinox-core-ext/http_server/tinox/core/http_server/HttpRequest.tnx"
+area = "service stack"
+defaults = { thread_safety = "owned by the handling task; not synchronized", blocking = "no: the request is fully read before the handler runs", cancellation = "not a cancellation point", mutation = "none", ownership = "n/a" }
+members = [
+  { name = "method", signature = "package var method: String", contract = ["infallible"] },
+  { name = "path", signature = "package var path: String", contract = ["infallible"] },
+  { name = "body", signature = "package var body: String", contract = ["infallible"] },
+  { name = "headers", signature = "package var headers: Map<String, String>", contract = ["infallible"], notes = "exposed map: writes are visible to later lookups in the same request" },
+  { name = "queryString", signature = "package var queryString: String", contract = ["infallible"] },
+  { name = "params", signature = "package var params: Map<String, String>", contract = ["infallible"] },
+  { name = "wasEarlyData", signature = "package var wasEarlyData: Bool", contract = ["infallible"] },
+  { name = "new", signature = "package fn new(method: String, path: String, queryString: String, headers: Map<String, String>, body: String) -> HttpRequest", contract = ["infallible"], ownership = "keeps the given headers map (shared, not copied)" },
+  { name = "getHeader", signature = "package fn getHeader(name: String) -> String", contract = ["sentinel"], failure = "\"\" for absent and present-empty headers", notes = "legacy getter kept; findHeader distinguishes absence" },
+  { name = "findHeader", signature = "package fn findHeader(name: String) -> Option<String>", contract = ["absence"], failure = "None when absent; Some(\"\") when present-empty" },
+  { name = "getParam", signature = "package fn getParam(name: String) -> String", contract = ["sentinel"], failure = "\"\" for absent and present-empty", notes = "legacy getter kept; findParam distinguishes absence" },
+  { name = "findParam", signature = "package fn findParam(name: String) -> Option<String>", contract = ["absence"], failure = "None when absent" },
+  { name = "getQuery", signature = "package fn getQuery(name: String) -> String", contract = ["sentinel"], failure = "\"\" for absent, bare key or empty value", notes = "legacy getter kept; findQuery distinguishes absence" },
+  { name = "findQuery", signature = "package fn findQuery(name: String) -> Option<String>", contract = ["absence"], failure = "None when absent; a bare key is Some(\"\")" },
+  { name = "json", signature = "package fn json() -> JsonValue", contract = ["sentinel"], failure = "null for a body that is not valid JSON (see Json.parse)", ownership = "new tree, caller-owned", follow_up = "#807" },
+  { name = "bodyAs", signature = "package fn bodyAs<T>() -> T", contract = ["string-exception"], failure = "throws when the body is not valid JSON or is null (see Json.deserialize)", ownership = "new, caller-owned value" },
+  { name = "text", signature = "package fn text() -> String", contract = ["infallible"] },
+  { name = "setParams", signature = "package fn setParams(params: Map<String, String>) -> Nothing", contract = ["infallible"], mutation = "receiver: replaces the path parameters", ownership = "keeps the given map (shared)" },
+  { name = "isContentType", signature = "package fn isContentType(contentType: String) -> Bool", contract = ["infallible"] },
+]
+
+[[class]]
+symbol = "tinox.core.json.Json"
+source = "crates/tinox-core-ext/json/tinox/core/json/Json.tnx"
+area = "service stack"
+defaults = { thread_safety = "no shared state; a parsed tree is not synchronized", blocking = "no", cancellation = "not a cancellation point", mutation = "none", ownership = "new, caller-owned result" }
+members = [
+  { name = "parse", signature = "package fnc parse(text: String) -> JsonValue", contract = ["sentinel"], failure = "null for invalid JSON, without a position or reason", follow_up = "#807", notes = "request bodies bound through @PostParam use the strict request parser instead" },
+  { name = "stringify", signature = "package fnc stringify(value: JsonValue) -> String", contract = ["string-exception"], failure = "throws for NaN/Infinity (Bug 528)" },
+  { name = "getField", signature = "package fnc getField(obj: JsonValue, key: String) -> JsonValue", contract = ["sentinel"], failure = "null for a missing key or a non-object, indistinguishable from an explicit JSON null value", ownership = "returns the node inside the tree (shared, not copied)", follow_up = "#807" },
+  { name = "fromMap", signature = "package fnc fromMap(map: Map<String, JsonValue>) -> JsonValue", contract = ["infallible"], ownership = "wraps the given values (shared)" },
+  { name = "intArrayFromJson", signature = "package fnc intArrayFromJson(arr: JsonValue) -> List<Int64>", contract = ["unknown"], failure = "behavior for a non-array value or non-integer elements is not established yet", follow_up = "#807" },
+  { name = "intArrayToString", signature = "package fnc intArrayToString(arr: List<Int64>) -> String", contract = ["infallible"] },
+  { name = "intArrayWrap", signature = "package fnc intArrayWrap(key: String, arr: List<Int64>) -> String", contract = ["infallible"] },
+  { name = "serialize", signature = "package fnc serialize<T>(obj: T) -> String", contract = ["string-exception"], failure = "throws for non-finite floats (Bug 528)" },
+  { name = "deserialize", signature = "package fnc deserialize<T>(text: String) -> T", contract = ["string-exception"], failure = "throws for invalid JSON or JSON null" },
+]

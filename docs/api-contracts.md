@@ -65,6 +65,223 @@ The following inventory describes the original first slice, including legacy
 contracts. Its deferred filesystem operations now have the additive checked
 alternatives above; it does not claim all service APIs have migrated.
 
+## Contract inventory (#805)
+
+`docs/api-contracts.toml` is the machine-readable inventory for:
+
+- the core collections (`Stack`, `Queue`, `Set`, `Cache`, `LruCache`);
+- the filesystem (`Fs`);
+- the request and JSON entry points of the supported service stack (`HttpRequest`, `Json`).
+
+Every public member of those classes has an entry with the following fields:
+
+- `signature`: the exact exported signature;
+- `contract`: one or more families, in the order a caller meets them;
+- `failure`: what happens in each failure case;
+- `mutation`: what the call changes (receiver, argument or filesystem);
+- `ownership`: whether the result is new, or shares storage with the receiver or inputs;
+- `thread_safety`;
+- `blocking`;
+- `cancellation`: whether the call is a task cancellation point.
+
+| Family | Meaning | Caller action |
+| --- | --- | --- |
+| `absence` | a legitimate "no value": `Option`, nullable `T?`, a documented `false` | check presence, keep `Some("")` distinct from `None` |
+| `recoverable` | an expected failure returned as a value (`IoResult`, `Result`, a domain outcome) | handle the failure before unwrapping |
+| `typed-exception` | a documented, catchable `@Throws` class | catch the type at a boundary that can act on it |
+| `string-exception` | a catchable String throw (legacy exception form) | catch `String`; do not parse the message |
+| `termination` | a runtime abort the caller cannot catch | establish the precondition before the call |
+| `sentinel` | legacy: a failure looks like an ordinary value and its cause is lost | migrate to the checked alternative |
+| `infallible` | no failure path beyond allocation | none |
+
+`unknown` is allowed for a family or a field only together with a `follow_up` issue.
+
+`scripts/api_contracts.py check` runs in `make docs-check`. It asks the compiler for the exported
+members (`tinox describe --file`) and fails when:
+
+- a public member is unclassified;
+- an entry outlives its member;
+- a signature changed;
+- a field is missing;
+- an `unknown` has no follow-up;
+- a family used by the inventory has no migration example below.
+
+It also runs every example below and compares its output with the `// expect:` lines.
+
+**Migration policy.** Contracts change additively. A checked alternative is added next to the
+legacy API, the legacy signature and behavior stay as they are, and the inventory records both:
+
+- The legacy member is classified `sentinel` with a `follow_up`.
+- The new member gets its real family.
+
+Deprecation needs a released replacement, a migration example here and an announced
+compatibility window. Callers are never broken silently: changing a signature fails this check
+until the entry is reclassified on purpose.
+
+**Hazards recorded by the first inventory:**
+
+- `Fs::copyFile` turns a missing or unreadable source into an empty destination, and
+  `Fs::moveFile` then deletes that source (#807).
+- `Cache::new` accepts `maxSize < 1`, and the first `set` then terminates the process.
+- `Json::parse`/`getField` return `null` both for invalid input and for a missing key (#807).
+- `Fs.mutationResult` and `Fs.decodeInfo` are internal helpers that are public only by accident.
+
+### Migration: absence
+
+```tinox
+import tinox.core.cache
+import tinox.core.option
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const cache: Cache<String, Int64> = Cache::new(16)
+        Cache::set(cache, "zero", 0)
+        // A stored 0 and a missing key are different answers.
+        const hit = Cache::get(cache, "zero")
+        if (hit.isSome())
+        {
+            println("cached " + hit.unwrap().toString())
+        }
+        if (Cache::get(cache, "missing").isNone())
+        {
+            println("missing is absent")
+        }
+        return 0
+    }
+}
+// expect: cached 0
+// expect: missing is absent
+```
+
+### Migration: recoverable
+
+```tinox
+import tinox.core.fs
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const result = Fs::tryReadFile("/nonexistent/settings.txt")
+        if (result.isErr())
+        {
+            println("cannot " + result.failure().operation + " settings")
+            return 0
+        }
+        println(result.unwrap())
+        return 0
+    }
+}
+// expect: cannot read settings
+```
+
+### Migration: sentinel
+
+Replace the legacy call with its checked alternative. Do not test the sentinel value: for
+example, `Fs::readFile(path) == ""` is also true for an existing empty file.
+
+```tinox
+import tinox.core.fs
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        // Before: const text = Fs::readFile(path)  (missing file and empty file both give "")
+        const outcome = Fs::tryReadFile("/nonexistent/input.txt")
+        if (outcome.isErr())
+        {
+            println("failed: " + outcome.failure().target)
+        }
+        // Before: Fs::moveFile(from, to)  (an unreadable source became an empty file and was deleted)
+        const moved = Fs::tryMoveFile("/nonexistent/a", "/nonexistent/b")
+        println("move ok: " + (!moved.isErr()).toString())
+        return 0
+    }
+}
+// expect: failed: /nonexistent/input.txt
+// expect: move ok: false
+```
+
+### Migration: typed-exception
+
+```tinox
+import tinox.core.collections
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const stack: Stack<Int64> = Stack::new()
+        try
+        {
+            stack.pop()
+        }
+        catch (e: EmptyCollectionError)
+        {
+            println("nothing to undo: " + e.message)
+        }
+        return 0
+    }
+}
+// expect: nothing to undo: Stack is empty
+```
+
+### Migration: string-exception
+
+Catch the String at a boundary and keep the message for diagnostics only. Prefer a checked
+alternative (`isNone()` before `unwrap()`) where one exists.
+
+```tinox
+import tinox.core.option
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const value: Option<Int64> = Option::none()
+        try
+        {
+            value.unwrap()
+        }
+        catch (e: String)
+        {
+            println("caught a String error")
+        }
+        println("present: " + value.isSome().toString())
+        return 0
+    }
+}
+// expect: caught a String error
+// expect: present: false
+```
+
+### Migration: termination
+
+A termination cannot be caught, so the caller must establish the documented precondition before
+the call.
+
+```tinox
+import tinox.core.cache
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const configured: Int64 = 0
+        // Cache::set terminates the process when maxSize < 1.
+        const size: Int64 = if (configured < 1) { 1 } else { configured }
+        const cache: Cache<String, Int64> = Cache::new(size)
+        Cache::set(cache, "k", 1)
+        println("cache size " + size.toString())
+        return 0
+    }
+}
+// expect: cache size 1
+```
+
 ## Contract choice
 
 | Situation | Contract for new library APIs | Caller action |
