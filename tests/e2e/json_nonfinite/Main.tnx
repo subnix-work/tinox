@@ -1,0 +1,44 @@
+// Bug 528: NaN and Infinity were serialized as bare `nan`/`inf`, which is not JSON. Serializing
+// them now throws a catchable error (direct, via a List, and via Json::serialize); finite values
+// are unaffected and a later serialization succeeds.
+// expect: caught: Json: cannot serialize NaN, JSON has no representation for it
+// expect: caught: Json: cannot serialize Infinity, JSON has no representation for it
+// expect: caught: Json: cannot serialize Infinity, JSON has no representation for it
+// expect: {"v":2.5}
+import tinox.core.json
+import Price
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const zero = 0.0
+        try
+        {
+            println(Json::serialize(Price { v: zero / zero }))
+        }
+        catch (e: String)
+        {
+            println("caught: " + e)
+        }
+        try
+        {
+            println(Price { v: 1.0 / zero }.toJson())
+        }
+        catch (e: String)
+        {
+            println("caught: " + e)
+        }
+        try
+        {
+            const prices: List<Price> = [Price { v: 1.0 }, Price { v: -1.0 / zero }]
+            println(prices.toJson())
+        }
+        catch (e: String)
+        {
+            println("caught: " + e)
+        }
+        println(Json::serialize(Price { v: 2.5 }))
+        return 0
+    }
+}

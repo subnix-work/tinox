@@ -16261,6 +16261,9 @@ tr_done_{idx}:"#).unwrap();
         }
         let mut tm: HashSet<String> = HashSet::new();
         intrinsic_throwing_method_names(&source.decls, &mut tm);
+        // Generated `_toJson` (and the List serializer it backs) fails on NaN/Infinity
+        // by setting the pending error in the runtime (Bug 528); callers must check it.
+        tm.insert("toJson".to_string());
         loop {
             let mut changed = false;
             for (name, body, is_method) in &fns {
