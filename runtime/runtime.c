@@ -2876,9 +2876,10 @@ static int64_t tinox_cgroup_cpu_quota(void) {
 
 static int64_t tinox_limit_env(const char* name, int64_t dflt, int64_t min, int64_t max) {
     const char* v = getenv(name);
+    // Outlives the block below: `name` points into it for the error message (Bug 535).
+    char key[128] = "tinox.limits.";
     if (!v || !*v) {
         // application.properties: tinox.limits.<lowercased name without TINOX_>
-        char key[128] = "tinox.limits.";
         size_t o = strlen(key);
         for (const char* c = name + 6; *c && o < sizeof(key) - 1; c++)
             key[o++] = (char)tolower((unsigned char)*c);
