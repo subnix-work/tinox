@@ -1,0 +1,77 @@
+{
+ "comment": "Sanitizer and checked-runtime qualification lanes (#816). Run with scripts/qualify_sanitizers.py; see docs/sanitizer-qualification.md.",
+ "lanes": {
+  "asan": {
+   "cflags": "-fsanitize=address -g -DTINOX_NO_GC",
+   "collector": "none: plain calloc, nothing is freed (-DTINOX_NO_GC), so ASan sees every allocation",
+   "options": {"ASAN_OPTIONS": "detect_leaks=0:log_path={reports}/asan"},
+   "report_prefix": "asan",
+   "allowed_skips": [
+    {"suite": "e2e", "pattern": "needs a collector", "reason": "cases marked // requires: collector measure garbage collection; the checked lane runs them"},
+    {"suite": "service_lifecycle", "pattern": "^lifecycle HTTP/3", "reason": "HTTP/3 needs ngtcp2/nghttp3 and an HTTP/3 curl; the HTTP/1 and WebSocket shutdown paths still run"}
+   ],
+   "suites": {
+    "e2e": "language and stdlib end to end",
+    "boundary": "numeric and collection boundaries",
+    "extern_ffi": "ABI",
+    "executor": "task",
+    "task_scopes": "task",
+    "task_cancellation": "task",
+    "concurrency_budgets": "service",
+    "service_lifecycle": "shutdown"
+   }
+  },
+  "tsan": {
+   "cflags": "-fsanitize=thread -g -DTINOX_NO_GC",
+   "collector": "none: plain malloc (-DTINOX_NO_GC); Boehm's stop-the-world signals are not TSan-compatible",
+   "options": {"TSAN_OPTIONS": "report_thread_leaks=0 halt_on_error=0 log_path={reports}/tsan"},
+   "report_prefix": "tsan",
+   "allowed_skips": [
+    {"suite": "service_lifecycle", "pattern": "^lifecycle HTTP/3", "reason": "HTTP/3 needs ngtcp2/nghttp3 and an HTTP/3 curl; the HTTP/1 and WebSocket shutdown paths still run"}
+   ],
+   "suites": {
+    "concurrency_budgets": "service",
+    "http_server_gc_stress_curl": "service",
+    "task_cancellation": "task",
+    "task_scopes": "task",
+    "executor": "task",
+    "ws_concurrent_connections": "service",
+    "ws_annotations": "service",
+    "metrics_with_routes_curl": "service",
+    "body_size_limit_curl": "service",
+    "service_lifecycle": "shutdown",
+    "extern_ffi": "ABI"
+   }
+  },
+  "checked": {
+   "cflags": "-DTINOX_CHECKED",
+   "collector": "tinox (the default the compiler selects for a checked build)",
+   "options": {},
+   "report_prefix": null,
+   "allowed_skips": [
+    {"suite": "service_lifecycle", "pattern": "^lifecycle HTTP/3", "reason": "HTTP/3 needs ngtcp2/nghttp3 and an HTTP/3 curl; the HTTP/1 and WebSocket shutdown paths still run"}
+   ],
+   "suites": {
+    "e2e": "language and stdlib end to end",
+    "boundary": "numeric and collection boundaries",
+    "extern_ffi": "ABI",
+    "foreign_threads": "ABI",
+    "local_gc": "collection",
+    "executor": "task",
+    "task_scopes": "task",
+    "task_cancellation": "task",
+    "concurrency_budgets": "service",
+    "service_lifecycle": "shutdown"
+   }
+  }
+ },
+ "unsupported": [
+  {"combination": "ASan or TSan with a collector (Boehm or tinox)", "reason": "sanitizer lanes build the runtime with -DTINOX_NO_GC; the compiler rejects TINOX_GC=tinox with it, and Boehm's heap is invisible to ASan and its signals break TSan. Collection is qualified only in the checked lane."},
+  {"combination": "foreign_threads under ASan or TSan", "reason": "without a collector tinox_thread_attach always returns 1 (nothing to register), so the suite's collector-registration assertions do not apply. The ABI is covered by extern_ffi."},
+  {"combination": "generated LLVM code under TSan", "reason": "only runtime.c is instrumented; races in user code or between user code and the runtime are not detected."},
+  {"combination": "full e2e under TSan", "reason": "mostly single-threaded and about 26 minutes under TSan; gc_telemetry cannot pass without a collector."},
+  {"combination": "checked runtime with TINOX_GC=boehm", "reason": "not qualified: the checked lane uses the default collector only."},
+  {"combination": "leak detection", "reason": "-DTINOX_NO_GC never frees, so LeakSanitizer is disabled (detect_leaks=0)."}
+ ],
+ "known_findings": []
+}

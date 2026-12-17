@@ -73,44 +73,26 @@ dogfood:
 # Plain malloc instead of Boehm-GC (-DTINOX_NO_GC), so ASan sees every
 # allocation; leaks are deliberate here (detect_leaks=0), the target is
 # overflows/UAF. Not part of `make check` — run weekly/before releases.
-asan:
+# Sanitizer and checked-runtime qualification (#816, docs/sanitizer-qualification.md). Each lane
+# (asan, tsan, checked) is defined in scripts/sanitizer_lanes.json: TINOX_CFLAGS, collector,
+# sanitizer options and the mandatory suites (ABI, collection, task, shutdown, service).
+# scripts/qualify_sanitizers.py runs them through check_coverage.py and writes
+# target/qualification/<lane>-<stamp>/qualification.json (commit, tool versions, flags, executed
+# suites, skips, report hashes). A lane fails on a test failure, a skipped or empty mandatory suite,
+# or any sanitizer report not listed in known_findings; a test only fails on a race or
+# overflow if it happens to check the exit code, so the report files are what counts. Raw reports
+# stay in that directory's reports/ for private triage.
+#
+# Lane notes kept from the targets this replaces: ASan and TSan build the runtime with
+# -DTINOX_NO_GC (ASan cannot see Boehm's heap, Boehm's stop-the-world signals break TSan), so
+# nothing is freed and leak detection is off. TSan instruments only runtime.c, not generated
+# code, and skips the full e2e suite (mostly single-threaded, about 26 min under TSan). Thread
+# leak reports are off: many tests deliberately leave a service task running at exit. Checked
+# (-DTINOX_CHECKED) makes array/map runtime functions verify their heap kinds. None of these
+# lanes is part of `make check`.
+asan tsan checked:
 	cargo build --release
-	TINOX_CFLAGS="-fsanitize=address -g -DTINOX_NO_GC" \
-	ASAN_OPTIONS="detect_leaks=0" \
-	cargo test --release -p tinox --test e2e --test boundary
-
-# ThreadSanitizer run: the concurrency-focused suites (spawn/scope/cancellation, connection and
-# task budgets, WebSocket accept loops, HTTP stress) against a runtime.c built with
-# -fsanitize=thread. Plain malloc (-DTINOX_NO_GC): Boehm's stop-the-world signalling is not
-# TSan-compatible. LIMITATION: only the C runtime is instrumented -- the LLVM code tinox
-# generates is not, so this finds data races inside runtime.c (task registry, workers, limits,
-# metrics), not races in user code or between user code and the runtime. Thread-leak reports are
-# off (many tests deliberately leave a service task running at exit). The full e2e suite is not
-# included: it is mostly single-threaded and takes ~26 min under TSan (gc_telemetry cannot pass
-# without a GC). Reports are written to target/tsan-reports/ and the target fails if any exists
-# (a test only fails on a race if it happens to check the program's exit code, so that alone is
-# not enough). Not part of `make check`.
-TSAN_TESTS = --test concurrency_budgets --test http_server_gc_stress_curl --test task_cancellation \
-	--test task_scopes --test ws_concurrent_connections --test ws_annotations \
-	--test metrics_with_routes_curl --test body_size_limit_curl
-tsan:
-	cargo build --release
-	rm -rf target/tsan-reports && mkdir -p target/tsan-reports
-	TINOX_CFLAGS="-fsanitize=thread -g -DTINOX_NO_GC" \
-	TSAN_OPTIONS="report_thread_leaks=0 halt_on_error=0 log_path=$(CURDIR)/target/tsan-reports/rep" \
-	cargo test --release --no-fail-fast -p tinox $(TSAN_TESTS)
-	@if ls target/tsan-reports/rep.* >/dev/null 2>&1; then \
-		echo "ThreadSanitizer reported races:"; grep -h SUMMARY target/tsan-reports/rep.* | sort | uniq -c; exit 1; \
-	fi
-
-# Checked run (TESTPLAN Phase 4): e2e + boundary suite with the
-# heap-kind registry (-DTINOX_CHECKED, see `tinox build --checked`).
-# Array/map runtime functions check their pointers — dispatch bugs
-# abort loudly. Green = no false positives across the whole test set.
-checked:
-	cargo build --release
-	TINOX_CFLAGS="-DTINOX_CHECKED" \
-	cargo test --release -p tinox --test e2e --test boundary
+	python3 scripts/qualify_sanitizers.py --lane $@
 
 # Fuzz campaign (issues #111, #817; see fuzz/README.md "Campaign runner"): fuzz/run.py builds
 # every target listed in fuzz/targets.json, replays its seeds and reviewed regression cases, then
@@ -203,6 +185,7 @@ service-benchmark-test:
 	python3 -m unittest discover -s benchmarks/protocol -p '*_test.py'
 	python3 -m unittest discover -s benchmarks/json_string -p '*_test.py'
 	python3 -m unittest discover -s fuzz -p 'run_test.py'
+	python3 -m unittest tests/qualify_sanitizers_test.py
 
 # Linux loopback probe with independent Python WebSocket clients (#710).
 .PHONY: ui-sessions

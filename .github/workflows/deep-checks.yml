@@ -55,6 +55,16 @@ jobs:
       - name: make ${{ matrix.target }}
         run: make ${{ matrix.target }}
 
+      # #816: the qualification summary (commit, tools, flags, collector, executed suites,
+      # skips, report hashes). Raw sanitizer reports are not uploaded; triage them privately.
+      - name: Keep the qualification summary
+        if: matrix.target != 'fuzz' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-${{ matrix.target }}-${{ github.sha }}
+          path: target/qualification/*/qualification.json
+          if-no-files-found: error
+
       # #817: the campaign report (status per target, runs, seed version, artifact names and
       # hashes) is the release evidence. Artifact inputs stay out of it; triage them privately
       # (SECURITY.md).

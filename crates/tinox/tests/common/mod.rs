@@ -44,6 +44,10 @@ pub struct Case {
     /// so TLS e2e tests (HTTPS/WSS/AMQPS) can reference them by a fixed
     /// relative path instead of a workdir-relative-unresolvable repo path.
     pub tls_fixture: bool,
+    /// `// requires: collector` -- the case measures garbage collection and cannot pass in a
+    /// runtime built with -DTINOX_NO_GC (the ASan qualification lane, #816).
+    #[allow(dead_code)] // read only by e2e.rs; other test binaries share this module
+    pub requires_collector: bool,
 }
 
 #[allow(dead_code)] // nur von e2e.rs genutzt — andere Test-Binaries teilen sich dieses Modul
@@ -64,6 +68,7 @@ pub fn parse_case(path: &Path) -> Case {
     let mut db_sql = Vec::new();
     let mut test_mode = false;
     let mut tls_fixture = false;
+    let mut requires_collector = false;
     for line in src.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("// expect-exit:") {
@@ -80,9 +85,25 @@ pub fn parse_case(path: &Path) -> Case {
             test_mode = true;
         } else if t == "// tls-fixture" {
             tls_fixture = true;
+        } else if let Some(rest) = t.strip_prefix("// requires:") {
+            match rest.trim() {
+                "collector" => requires_collector = true,
+                other => panic!("{}: unknown // requires: {other}", path.display()),
+            }
         }
     }
-    Case { path: path.to_path_buf(), name, expect_lines, expect_contains, expect_exit, args, db_sql, test_mode, tls_fixture }
+    Case {
+        path: path.to_path_buf(),
+        name,
+        expect_lines,
+        expect_contains,
+        expect_exit,
+        args,
+        db_sql,
+        test_mode,
+        tls_fixture,
+        requires_collector,
+    }
 }
 
 /// Scans `import tinox.core.<mod>...;` lines in `src` and returns every

@@ -1,3 +1,4 @@
+// requires: collector
 // expect: heap>0 true
 // expect: allocated grows true
 // expect: collections grow true

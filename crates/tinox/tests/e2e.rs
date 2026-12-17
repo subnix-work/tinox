@@ -89,6 +89,12 @@ fn run_shard(shard: usize, num_shards: usize) {
             eprintln!("SKIP {} (sqlite3 not installed)", case.name);
             continue;
         }
+        // Sanitizer lanes build the runtime without a collector; a GC measurement cannot pass
+        // there. Visible SKIP, explicitly allowed only by the asan qualification lane (#816).
+        if case.requires_collector && std::env::var("TINOX_CFLAGS").is_ok_and(|f| f.contains("TINOX_NO_GC")) {
+            eprintln!("SKIP {} (needs a collector; TINOX_CFLAGS has -DTINOX_NO_GC)", case.name);
+            continue;
+        }
         ran += 1;
         if let Err(msg) = common::run_case(case) {
             failures.push(format!("== {} ==\n{}", case.name, msg));
