@@ -1,20 +1,6 @@
 #!/usr/bin/env bash
-# Runs the given `cargo test` arguments with output captured and fails when any test reported SKIP.
-# Several integration tests skip themselves silently when an optional tool is missing (docker, psql, sqlite3,
-# curl, ...). A lane that claims coverage (for example the native ARM64 service lane, #557) must not pass by
-# skipping, so this wrapper lists every skip and turns it into a failure.
-#
-# usage: scripts/check-no-skips.sh <cargo test args...>
-set -uo pipefail
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-cargo test "$@" -- --nocapture --test-threads=1 2>&1 | tee "$log"
-status=${PIPESTATUS[0]}
-skips=$(grep -E '^SKIP |\bSKIP ' "$log" || true)
-if [ -n "$skips" ]; then
-  echo
-  echo "error: mandatory tests were skipped:" >&2
-  echo "$skips" >&2
-  exit 1
-fi
-exit "$status"
+# Required cargo lane. --show-output includes SKIP markers from passing
+# tests and keeps the case name attached even for output on stderr.
+set -euo pipefail
+exec python3 "$(dirname "$0")/check_coverage.py" --lane "${COVERAGE_LANE:-cargo}" \
+  -- cargo test "$@" -- --show-output --test-threads=1

@@ -53,13 +53,16 @@ fn tinox(dir: &Dir, args: &[&str]) -> Output {
 }
 
 fn have_sqlite() -> bool {
-    Command::new("sqlite3").arg("--version").output().is_ok()
+    let available = Command::new("sqlite3").arg("--version").output().is_ok();
+    if !available {
+        eprintln!("SKIP generic mapped superclass (sqlite3 not installed)");
+    }
+    available
 }
 
 #[test]
 fn specializations_map_to_concrete_columns_and_round_trip() {
     if !have_sqlite() {
-        eprintln!("SKIP generic mapped superclass (sqlite3 not installed)");
         return;
     }
     let (dir, db) = project("ok", &[]);

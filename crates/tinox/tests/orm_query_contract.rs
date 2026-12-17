@@ -51,13 +51,16 @@ impl Drop for Project {
 }
 
 fn have_sqlite3() -> bool {
-    Command::new("sqlite3").arg("--version").output().is_ok()
+    let available = Command::new("sqlite3").arg("--version").output().is_ok();
+    if !available {
+        eprintln!("SKIP orm query contract (sqlite3 not installed)");
+    }
+    available
 }
 
 #[test]
 fn pages_are_deterministic_and_absence_is_explicit() {
     if !have_sqlite3() {
-        eprintln!("SKIP orm query contract (sqlite3 not installed)");
         return;
     }
     let p = Project::new("pages");
