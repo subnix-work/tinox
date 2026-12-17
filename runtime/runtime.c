@@ -14988,12 +14988,19 @@ static void json_append_str(char** out, size_t* len, size_t* cap, const char* s)
     // Escape and append a string value (with surrounding quotes)
     json_append(out, len, cap, "\"", 1);
     for (const char* p = s; *p; p++) {
-        if      (*p == '"')  json_append(out, len, cap, "\\\"", 2);
-        else if (*p == '\\') json_append(out, len, cap, "\\\\", 2);
-        else if (*p == '\n') json_append(out, len, cap, "\\n",  2);
-        else if (*p == '\r') json_append(out, len, cap, "\\r",  2);
-        else if (*p == '\t') json_append(out, len, cap, "\\t",  2);
-        else                 json_append(out, len, cap, p,       1);
+        unsigned char c = (unsigned char)*p;
+        if      (c == '"')  json_append(out, len, cap, "\\\"", 2);
+        else if (c == '\\') json_append(out, len, cap, "\\\\", 2);
+        else if (c == '\n') json_append(out, len, cap, "\\n",  2);
+        else if (c == '\r') json_append(out, len, cap, "\\r",  2);
+        else if (c == '\t') json_append(out, len, cap, "\\t",  2);
+        else if (c < 0x20) {
+            // RFC 8259 7: every other control character must be escaped (Bug 526).
+            char esc[7];
+            snprintf(esc, sizeof esc, "\\u%04x", c);
+            json_append(out, len, cap, esc, 6);
+        }
+        else                json_append(out, len, cap, p,       1);
     }
     json_append(out, len, cap, "\"", 1);
 }
@@ -15567,7 +15574,7 @@ void jsonBuilderAddString(char* handle, const char* key, const char* val) {
     JsonBuilder* b = (JsonBuilder*)handle;
     jb_key(b, key);
     size_t vl = val ? strlen(val) : 0;
-    jb_grow(b, vl * 2 + 2); // worst-case: every char escaped
+    jb_grow(b, vl * 6 + 2); // worst-case: every byte a six-byte \u00XX escape
     b->buf[b->len++] = '"';
     if (val) {
         for (size_t i = 0; i < vl; i++) {
@@ -15577,6 +15584,13 @@ void jsonBuilderAddString(char* handle, const char* key, const char* val) {
             else if (c == '\n') { b->buf[b->len++] = '\\'; b->buf[b->len++] = 'n'; }
             else if (c == '\r') { b->buf[b->len++] = '\\'; b->buf[b->len++] = 'r'; }
             else if (c == '\t') { b->buf[b->len++] = '\\'; b->buf[b->len++] = 't'; }
+            else if (c < 0x20) {
+                // RFC 8259 7: every other control character must be escaped (Bug 526).
+                static const char hex[] = "0123456789abcdef";
+                b->buf[b->len++] = '\\'; b->buf[b->len++] = 'u';
+                b->buf[b->len++] = '0'; b->buf[b->len++] = '0';
+                b->buf[b->len++] = hex[c >> 4]; b->buf[b->len++] = hex[c & 15];
+            }
             else                { b->buf[b->len++] = (char)c; }
         }
     }
