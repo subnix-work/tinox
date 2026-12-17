@@ -10552,6 +10552,10 @@ tr_done_{idx}:"#).unwrap();
                 // variable itself must be a double slot (like match payloads).
                 let is_float_elem = arr_ptr.is_some()
                     && iter_marker.as_deref().and_then(Self::elem_marker).as_deref() == Some("Float");
+                // Float32 elements are stored as their i32 bit pattern, not as a double (Bug 515):
+                // the loop variable is a float slot decoded like an indexed read.
+                let is_float32_elem = arr_ptr.is_some()
+                    && matches!(self.semantic_type(iter.id), Some(tinox_typecheck::ValueType::Array(ref e)) if **e == tinox_typecheck::ValueType::Float32);
                 // String elements are stored as i64-encoded pointers; the loop
                 // variable is a real i8* slot (like match payloads) — no
                 // cast-at-use pseudo marker.
@@ -10560,7 +10564,11 @@ tr_done_{idx}:"#).unwrap();
                 // Give loop variable a unique LLVM slot to avoid duplicate alloca on re-use
                 let var_slot = format!("{}_{}", var, self.temp_count);
                 self.temp_count += 1;
-                if is_float_elem {
+                if is_float32_elem {
+                    writeln!(&mut self.ir, "%{} = alloca float", var_slot).unwrap();
+                    writeln!(&mut self.ir, "store float 0.0, float* %{}", var_slot).unwrap();
+                    ctx.locals.insert(var.clone(), ("float".to_string(), ctx.locals.len()));
+                } else if is_float_elem {
                     writeln!(&mut self.ir, "%{} = alloca double", var_slot).unwrap();
                     writeln!(&mut self.ir, "store double 0.0, double* %{}", var_slot).unwrap();
                     ctx.locals.insert(var.clone(), ("double".to_string(), ctx.locals.len()));
@@ -10613,7 +10621,10 @@ tr_done_{idx}:"#).unwrap();
                     writeln!(&mut self.ir, "{} = getelementptr i64, ptr {}, i64 {}", elem_ptr, aptr, cur_idx).unwrap();
                     let elem_raw = self.temp();
                     writeln!(&mut self.ir, "{} = load i64, i64* {}", elem_raw, elem_ptr).unwrap();
-                    if is_float_elem {
+                    if is_float32_elem {
+                        let (f, _) = self.decode_word(elem_raw.clone(), "float".to_string());
+                        writeln!(&mut self.ir, "store float {}, float* %{}", f, var_slot).unwrap();
+                    } else if is_float_elem {
                         let f = self.temp();
                         writeln!(&mut self.ir, "{} = bitcast i64 {} to double", f, elem_raw).unwrap();
                         writeln!(&mut self.ir, "store double {}, double* %{}", f, var_slot).unwrap();

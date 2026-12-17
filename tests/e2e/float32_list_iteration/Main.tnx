@@ -1,0 +1,48 @@
+// Bug 515 (#852): iterating a List<Float32> must yield the same values as indexed reads.
+// expect: true
+// expect: -2.5 -2.5 true
+// expect: 0 0 true
+// expect: -0 -0 true
+// expect: 1.5 1.5 true
+// expect: inf inf true
+// expect: -inf -inf true
+// expect: nan nan true
+// expect: 7
+// expect: 3.5 3.5
+// expect: 1 2
+class Main
+{
+    fnc main() -> Int32
+    {
+        const one: Float32 = 1.0
+        const ones: List<Float32> = [one]
+        for x in ones { println(x == one) }
+
+        const zero: Float32 = 0.0
+        const big: Float32 = 1.0e30
+        const inf: Float32 = big * big
+        const nan: Float32 = inf - inf
+        const values: List<Float32> = [-2.5, zero, -zero, 1.5, inf, -inf, nan]
+        var i: Int64 = 0
+        for x in values
+        {
+            const y: Float32 = values[i]
+            const same = (x == y) || (x != x && y != y)
+            // NaN's sign bit depends on constant folding, so NaN is shown without it.
+            const xs = x != x ? "nan" : (x as Float64).toString()
+            const ys = y != y ? "nan" : (y as Float64).toString()
+            println(xs + " " + ys + " " + same.toString())
+            i = i + 1
+        }
+        println(i.toString())
+
+        // Float64 and integer iteration are unchanged.
+        const doubles: List<Float64> = [3.5]
+        for d in doubles { println(d.toString() + " " + doubles[0].toString()) }
+        const ints: List<Int64> = [1, 2]
+        var line = ""
+        for n in ints { line = line + (line == "" ? "" : " ") + n.toString() }
+        println(line)
+        return 0
+    }
+}
