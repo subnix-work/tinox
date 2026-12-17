@@ -68,7 +68,7 @@ fn declared_imported_and_generic_construction_still_work() {
     fs::write(d.0.join("Box.tnx"), "class Box<T> {\n    var value: T\n}\n").unwrap();
     fs::write(
         d.0.join("Main.tnx"),
-        "import Point\nimport Box\n\nclass Main {\n    fnc main() -> Int32 {\n        const p = new Point()\n        p.x = 41\n        const b = new Box<Int64>()\n        println((p.sum() + 8).toString())\n        return 0\n    }\n}\n",
+        "import Point\nimport Box\n\nclass Main {\n    fnc main() -> Int32 {\n        const p = new Point()\n        p.x = 41\n        const b = new Box<Int64>()\n        b.value = 8\n        println((p.sum() + b.value).toString())\n        return 0\n    }\n}\n",
     )
     .unwrap();
     let check = tinox(&d.0, &["check", "Main.tnx"]);
@@ -76,4 +76,22 @@ fn declared_imported_and_generic_construction_still_work() {
     let run = tinox(&d.0, &["run", "Main.tnx"]);
     assert!(run.status.success(), "{}", text(&run));
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim().lines().last(), Some("50"), "{}", text(&run));
+}
+
+/// Bug 521 (#877): `new Box<Int64>()` binds `T`, so a field of the wrong type and a wrong number of
+/// type arguments are rejected at their expressions.
+#[test]
+fn explicit_type_arguments_bind_and_are_checked() {
+    let d = dir("typeargs", false);
+    fs::write(d.0.join("Box.tnx"), "class Box<T> {\n    var value: T\n}\n").unwrap();
+    fs::write(
+        d.0.join("Main.tnx"),
+        "import Box\nclass Main {\n    fnc main() -> Int32 {\n        const s = new Box<String>()\n        s.value = 3\n        const two = new Box<Int64, String>()\n        return 0\n    }\n}\n",
+    )
+    .unwrap();
+    let out = tinox(&d.0, &["check", "Main.tnx"]);
+    let t = text(&out);
+    assert!(!out.status.success(), "{t}");
+    assert!(t.contains("Main.tnx:5:9: error: expected String, found Int64"), "{t}");
+    assert!(t.contains("Main.tnx:6:21: error: 'Box' takes 1 type argument(s), but 2 were given"), "{t}");
 }
