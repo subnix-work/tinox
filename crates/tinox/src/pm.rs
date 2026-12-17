@@ -2994,4 +2994,29 @@ mod tests {
         assert!(err.contains("expected 'lib'"), "{err}");
         fs::remove_dir_all(&dir).ok();
     }
+
+    // Bug 538: a package archive from a `url` dependency is untrusted. Entries that point outside
+    // the staging directory must never be written there (zip < 9.0.5 had critical advisories in
+    // exactly this extraction path).
+    #[test]
+    fn zip_extraction_stays_inside_the_destination() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("tinox.toml", opts).unwrap();
+            w.write_all(b"[package]\n").unwrap();
+            w.start_file("../escaped.txt", opts).unwrap();
+            w.write_all(b"outside").unwrap();
+            w.finish().unwrap();
+        }
+        let root = std::env::temp_dir().join(format!("tinox-zip-escape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dest = root.join("staging");
+        std::fs::create_dir_all(&dest).unwrap();
+        let _ = extract_zip(buf.get_ref(), &dest);
+        assert!(!root.join("escaped.txt").exists(), "an archive entry escaped the staging directory");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
