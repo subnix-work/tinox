@@ -1,0 +1,133 @@
+// #806: observable mutation contract of the list, map and stdlib sort operations.
+// For empty, singleton, duplicate and nested inputs, each case prints the input and the
+// returned value, whether the input survived the call, and whether it survived a mutation
+// of the result (independent copy) or changed with it (shared).
+// expect: sort [] -> [] input-unchanged=true independent=true
+// expect: sort [5] -> [5] input-unchanged=true independent=true
+// expect: sort [3,1,3,2,1] -> [1,1,2,3,3] input-unchanged=true independent=true
+// expect: reverse [] -> [] input-unchanged=true independent=true
+// expect: reverse [5] -> [5] input-unchanged=true independent=true
+// expect: reverse [3,1,3,2,1] -> [1,2,3,1,3] input-unchanged=true independent=true
+// expect: slice [] -> [] input-unchanged=true independent=true
+// expect: slice [5] -> [5] input-unchanged=true independent=true
+// expect: slice [3,1,3,2,1] -> [3,1,3,2,1] input-unchanged=true independent=true
+// expect: filter [] -> [] input-unchanged=true independent=true
+// expect: filter [5] -> [5] input-unchanged=true independent=true
+// expect: filter [3,1,3,2,1] -> [3,1,3,2,1] input-unchanged=true independent=true
+// expect: map [] -> [] input-unchanged=true independent=true
+// expect: map [5] -> [5] input-unchanged=true independent=true
+// expect: map [3,1,3,2,1] -> [3,1,3,2,1] input-unchanged=true independent=true
+// expect: quickSort [] -> [] input-unchanged=true independent=true
+// expect: quickSort [5] -> [5] input-unchanged=true independent=true
+// expect: quickSort [3,1,3,2,1] -> [1,1,2,3,3] input-unchanged=true independent=true
+// expect: mergeSort [] -> [] input-unchanged=true independent=true
+// expect: mergeSort [5] -> [5] input-unchanged=true independent=true
+// expect: mergeSort [3,1,3,2,1] -> [1,1,2,3,3] input-unchanged=true independent=true
+// expect: insertionSort [] -> [] input-unchanged=true independent=true
+// expect: insertionSort [5] -> [5] input-unchanged=true independent=true
+// expect: insertionSort [3,1,3,2,1] -> [1,1,2,3,3] input-unchanged=true independent=true
+// expect: bubbleSort [] -> [] input-unchanged=true independent=true
+// expect: bubbleSort [5] -> [5] input-unchanged=true independent=true
+// expect: bubbleSort [3,1,3,2,1] -> [1,1,2,3,3] input-unchanged=true independent=true
+// expect: reverseInt [] -> [] input-unchanged=true independent=true
+// expect: reverseInt [5] -> [5] input-unchanged=true independent=true
+// expect: reverseInt [3,1,3,2,1] -> [1,2,3,1,3] input-unchanged=true independent=true
+// expect: nested inner after slice/reverse/filter pushes: [2,7,8,9]
+// expect: nested map result is independent: 4
+// expect: in-place and alias: [0,2,3] [0,2,3]
+// expect: map: len 1 keys-independent=true stored [1,2]
+// expect: empty map keys/values: 0 0
+import tinox.core.sort
+import tinox.core.array
+
+class Main
+{
+    fnc show(xs: List<Int64>) -> String
+    {
+        var s = "["
+        var i = 0
+        while (i < xs.len())
+        {
+            if (i > 0) { s = s + "," }
+            s = s + xs[i].toString()
+            i = i + 1
+        }
+        return s + "]"
+    }
+
+    fnc mutate(xs: List<Int64>) -> Nothing
+    {
+        if (xs.len() > 0) { xs[0] = 99 }
+        xs.push(42)
+    }
+
+    // op: 0 sort, 1 reverse, 2 slice(all), 3 filter(true), 4 map(identity),
+    // 5 quickSort, 6 mergeSort, 7 insertionSort, 8 bubbleSort, 9 reverseInt
+    fnc apply(op: Int64, xs: List<Int64>) -> List<Int64>
+    {
+        if (op == 0) { return xs.sort() }
+        if (op == 1) { return xs.reverse() }
+        if (op == 2) { return xs.slice(0, xs.len()) }
+        if (op == 3) { return xs.filter(x => true) }
+        if (op == 4) { return xs.map(x => x) }
+        if (op == 5) { return Sort::quickSort(xs) }
+        if (op == 6) { return Sort::mergeSort(xs) }
+        if (op == 7) { return Sort::insertionSort(xs) }
+        if (op == 8) { return Arrays::bubbleSort(xs) }
+        return Arrays::reverseInt(xs)
+    }
+
+    fnc check(name: String, op: Int64, input: List<Int64>) -> Nothing
+    {
+        const original = input.slice(0, input.len())
+        const result = Main::apply(op, input)
+        const returned = Main::show(result)
+        const untouched = Main::show(input) == Main::show(original)
+        Main::mutate(result)
+        const independent = Main::show(input) == Main::show(original)
+        println(name + " " + Main::show(original) + " -> " + returned + " input-unchanged=" + untouched.toString() + " independent=" + independent.toString())
+    }
+
+    fnc main() -> Int32
+    {
+        const names = ["sort", "reverse", "slice", "filter", "map", "quickSort", "mergeSort", "insertionSort", "bubbleSort", "reverseInt"]
+        var op = 0
+        while (op < names.len())
+        {
+            Main::check(names[op], op, [])
+            Main::check(names[op], op, [5])
+            Main::check(names[op], op, [3, 1, 3, 2, 1])
+            op = op + 1
+        }
+
+        // Nested input: copies are shallow, inner lists stay shared.
+        var nested: List<List<Int64>> = [[2], [1]]
+        nested.slice(0, 2)[0].push(7)
+        nested.reverse()[1].push(8)
+        nested.filter(x => true)[0].push(9)
+        println("nested inner after slice/reverse/filter pushes: " + Main::show(nested[0]))
+        const sizes = nested.map(x => x.len())
+        sizes[0] = 0
+        println("nested map result is independent: " + nested[0].len().toString())
+
+        // In-place operations mutate the receiver; assignment aliases.
+        var xs: List<Int64> = [1, 2, 3]
+        var alias = xs
+        alias.push(4)
+        xs.insert(0, 0)
+        xs.removeAt(1)
+        xs.pop()
+        println("in-place and alias: " + Main::show(xs) + " " + Main::show(alias))
+
+        // Map: keys/values are new lists; stored containers are shared.
+        var m: Map<String, List<Int64>> = Map::new()
+        m["a"] = [1]
+        const keys = m.keys()
+        keys.push("b")
+        m.values()[0].push(2)
+        println("map: len " + m.len().toString() + " keys-independent=" + (!m.contains("b")).toString() + " stored " + Main::show(m["a"]))
+        var empty: Map<String, Int64> = Map::new()
+        println("empty map keys/values: " + empty.keys().len().toString() + " " + empty.values().len().toString())
+        return 0
+    }
+}

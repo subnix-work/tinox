@@ -4528,7 +4528,19 @@ impl TypeChecker {
                 }
             }
 
-            // Not found
+            // Not found. A method call on a List/Map/String receiver arrives here
+            // under its erased dispatch key ("Array_unique"); name the receiver
+            // instead, and avoid the "undefined" prefix so no import hint is
+            // attached: no import can provide a built-in method (Bug 543).
+            for (prefix, receiver) in [("Array_", "List"), ("Map_", "Map"), ("String_", "String")] {
+                if let Some(method) = name.strip_prefix(prefix) {
+                    if !method.is_empty() && !method.contains('_') {
+                        self.errors.push(Error::new(span, format!("{} has no method `{}`", receiver, method)));
+                        for arg in args { self.infer_type(arg); }
+                        return ValueType::Any;
+                    }
+                }
+            }
             self.errors
                 .push(TypeError::UndefinedFunction(name.clone(), span).to_error());
         } else {
