@@ -1,0 +1,34 @@
+// Bug 527: JSON float output used "%g" (six significant digits), so 48059.14 was serialized as
+// 48059.1. Output now uses the shortest form that parses back to the same double.
+// expect: {"v":48059.14}
+// expect: {"v":0.1}
+// expect: {"v":0.30000000000000004}
+// expect: {"v":123456789.123}
+// expect: {"v":1e-07}
+// expect: {"v":2.5}
+// expect: {"v":-0.3333333333333333}
+// expect: 48059.14
+// expect: 7
+import tinox.core.json
+import Price
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const values: List<Float64> = [48059.14, 0.1, 0.1 + 0.2, 123456789.123, 0.0000001, 2.5, -1.0 / 3.0]
+        var exact = 0
+        for v in values
+        {
+            const text = Json::serialize(Price { v: v })
+            println(text)
+            if (Json::deserialize<Price>(text).v == v)
+            {
+                exact = exact + 1
+            }
+        }
+        println(Json::stringify(Json::parse("48059.14")))
+        println(exact)
+        return 0
+    }
+}
