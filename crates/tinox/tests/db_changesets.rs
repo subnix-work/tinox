@@ -248,6 +248,23 @@ impl Drop for Project {
     }
 }
 
+/// Hides the credentials of every `scheme://user:password@host` URL in diagnostics.
+fn redact(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        rest = &rest[i + 3..];
+        let end = rest.find(|c: char| c.is_whitespace() || c == '"' || c == '\'').unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@') {
+            out.push_str("***");
+            rest = &rest[at..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
@@ -395,15 +412,22 @@ fn changesets_postgres_apply_and_concurrent_starters() {
             .map(|_| {
                 Command::new(&exe)
                     .current_dir(&p.dir)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
                     .spawn()
                     .expect("spawn instance")
             })
             .collect();
-        for mut k in kids {
-            assert!(k.wait().unwrap().success(), "round {round}: an instance failed to start");
-        }
+        // Bug 511 (#841): reap every starter before asserting, and report each one's exit status and
+        // (password-redacted) output instead of a bare "an instance failed".
+        let outcomes: Vec<_> = kids.into_iter().map(|k| k.wait_with_output().expect("wait for instance")).collect();
+        let failed: Vec<String> = outcomes
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !o.status.success())
+            .map(|(i, o)| format!("starter {i}: {}\n{}", o.status, redact(&text(o))))
+            .collect();
+        assert!(failed.is_empty(), "round {round}: {} of 3 instances failed to start:\n{}", failed.len(), failed.join("\n"));
         assert_eq!(pg.psql("SELECT COUNT(*) FROM tinox_changelog"), "2", "round {round}");
         assert_eq!(pg.psql("SELECT COUNT(*) FROM person"), "1", "round {round}: seed row must exist exactly once");
     }
