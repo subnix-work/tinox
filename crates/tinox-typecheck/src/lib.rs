@@ -3625,6 +3625,17 @@ impl TypeChecker {
                 sig.return_type.clone()
             }
             ExprKind::New { class, args, .. } => {
+                // Bug 508 (#834): same visibility rule as a struct literal (#640) -- constructing a class that is
+                // neither declared nor imported must not pass the checker.
+                if !self.known_class_names.contains(class)
+                    && !self.type_param_scope.contains(class)
+                    && !self.symbols.functions.keys().any(|k| k.starts_with(&format!("{class}_")))
+                {
+                    self.errors.push(Error::new(
+                        expr.span,
+                        format!("unknown class '{class}': declare it or add the missing `import` for the file that defines it"),
+                    ));
+                }
                 for arg in args {
                     self.infer_type(arg);
                 }
