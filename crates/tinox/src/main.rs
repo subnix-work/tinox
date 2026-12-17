@@ -1048,13 +1048,20 @@ fn docker_image_platform(image: &str) -> Result<String, String> {
 
 /// Pulls `image` (best effort: a locally built builder has no registry copy)
 /// and returns its content-digest reference `name@sha256:...`, or `None` if
-/// the image isn't available / has no repo digest.
+/// the image isn't available / has no repo digest. Only a digest confirmed by
+/// a successful pull counts: with the containerd image store a locally built
+/// image carries a repo digest too, and pinning it would make the build fetch
+/// a digest no registry serves (Bug 522, #879).
 fn resolve_image_digest(image: &str) -> Option<String> {
-    let _ = Command::new("docker")
+    let pulled = Command::new("docker")
         .args(["pull", "--quiet", image])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success());
+    if !pulled {
+        return None;
+    }
     let out = Command::new("docker")
         .args(["image", "inspect", "--format", "{{index .RepoDigests 0}}", image])
         .stderr(std::process::Stdio::null())
