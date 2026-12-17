@@ -1,0 +1,24 @@
+// Bug 526: Json::serialize and Json::stringify left U+0001..U+001F (other than \t \n \r) raw,
+// producing JSON that strict parsers (RFC 8259 7) reject. Each output must escape them and
+// survive a parse round trip unchanged; non-ASCII stays raw UTF-8.
+// expect: {"text":"a\u0001b\u0008c\u000cd\u001fe\tf ä😀"}
+// expect: "a\u0001b\u0008c\u000cd\u001fe\tf ä😀"
+// expect: true
+// expect: true
+import tinox.core.json
+import Msg
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        const text = Json::parse("\"a\\u0001b\\bc\\fd\\u001fe\\tf ä😀\"").getString()
+        const serialized = Json::serialize(Msg { text: text })
+        println(serialized)
+        const stringified = Json::stringify(Json::parse(Json::serialize(Msg { text: text })).getField("text"))
+        println(stringified)
+        println(Json::deserialize<Msg>(serialized).text == text)
+        println(Json::parse(stringified).getString() == text)
+        return 0
+    }
+}
