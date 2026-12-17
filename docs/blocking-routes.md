@@ -32,7 +32,8 @@ class Reports {
 * **Overload is visible and bounded.** When all workers are busy and the queue is full, the client gets `503 Service
   Unavailable` with `Retry-After: 1` and `{"error":"overloaded: the blocking route's queue is full"}` at once. There is
   no unbounded queue and no caller-runs fallback. `tinox_blocking_route_jobs_total` and
-  `tinox_blocking_route_rejected_total` count accepted and refused requests.
+  `tinox_blocking_route_rejected_total` count accepted and refused requests; the gauge
+  `tinox_blocking_route_inflight` is the number of accepted requests that have not finished (running plus queued).
 * **Draining.** With `@Service`, a request is in-flight work from the moment it is queued, so a graceful stop waits for
   it. Requests that have not started when the service begins to stop are answered `503 Service draining`; running ones
   complete; the process then exits.

@@ -66,19 +66,59 @@ fn start(dir: &Dir) -> App {
 }
 
 fn start_with(dir: &Dir, envs: &[(&str, &str)]) -> App {
-    let port = free_port();
-    let b = build(dir, port);
-    assert!(b.status.success(), "{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
-    let child = Command::new(dir.0.join("app")).env("TINOX_HTTP_WORKERS", "1").envs(envs.iter().copied()).current_dir(&dir.0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let app = App { child, port };
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10) {
-        if curl(&app, &["-s", "-o", "/dev/null", &path(&app, "/fast")]).is_some() {
-            return app;
+    // The port is compiled in, so another test can take it between `free_port` and the app's bind. An app
+    // that exits before answering is retried on a fresh port; its stderr is kept for the report.
+    let mut reports = Vec::new();
+    for _ in 0..3 {
+        let port = free_port();
+        let b = build(dir, port);
+        assert!(b.status.success(), "{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
+        let log = dir.0.join(format!("app-{port}.stderr"));
+        let child = Command::new(dir.0.join("app"))
+            .env("TINOX_HTTP_WORKERS", "1")
+            .envs(envs.iter().copied())
+            .current_dir(&dir.0)
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut app = App { child, port };
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            if curl(&app, &["-s", "-o", "/dev/null", &path(&app, "/fast")]).is_some() {
+                return app;
+            }
+            if let Ok(Some(status)) = app.child.try_wait() {
+                reports.push(format!("port {port}: exited with {status}: {}", std::fs::read_to_string(&log).unwrap_or_default()));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        if app.child.try_wait().ok().flatten().is_none() {
+            panic!("app on port {port} never answered; stderr: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        }
     }
-    panic!("app never answered");
+    panic!("app never started: {reports:#?}");
+}
+
+/// A sample from the app's `/metrics` (enabled in the fixture's tinox.toml where needed).
+fn metric(app: &App, name: &str) -> Option<i64> {
+    let body = curl(app, &["-s", &path(app, "/metrics")])?;
+    body.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(' ')?.trim().parse().ok())
+}
+
+/// Polls a metric until `ok` holds or the deadline passes; returns the last value seen.
+fn wait_metric(app: &App, name: &str, within: Duration, ok: impl Fn(i64) -> bool) -> i64 {
+    let started = Instant::now();
+    let mut last = -1;
+    while started.elapsed() < within {
+        last = metric(app, name).unwrap_or(-1);
+        if ok(last) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    last
 }
 
 fn path(app: &App, p: &str) -> String {
@@ -144,6 +184,9 @@ fn a_full_queue_is_a_visible_503_and_the_pool_stays_bounded() {
         return;
     }
     let (dir, _) = project("overload", None);
+    let toml = dir.0.join("tinox.toml");
+    let manifest = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{manifest}\n[metrics]\nenabled = true\n")).unwrap();
     let app = start(&dir);
     // 2 workers + 4 queue slots accept 6 of 12 simultaneous requests; the rest are refused immediately.
     let clients: Vec<Child> = (0..12).map(|_| spawn_curl(&app, "/slow")).collect();
@@ -154,18 +197,44 @@ fn a_full_queue_is_a_visible_503_and_the_pool_stays_bounded() {
     assert!((6..=8).contains(&ok), "expected about 6 accepted, got {ok}: {statuses:?}");
     assert!(refused >= 4, "{statuses:?}");
 
-    // The refusal is fast, says why, and tells the client when to retry.
-    let blockers: Vec<Child> = (0..6).map(|_| spawn_curl(&app, "/slow")).collect();
-    std::thread::sleep(Duration::from_millis(300));
-    let started = Instant::now();
-    let headers = curl(&app, &["-s", "-i", &path(&app, "/slow")]).unwrap();
-    assert!(started.elapsed() < Duration::from_millis(700), "refusal took {:?}", started.elapsed());
-    assert!(headers.starts_with("HTTP/1.1 503"), "{headers}");
+    // The refusal is fast, says why, and tells the client when to retry (Bug 516, #854). The probe is only sent
+    // once /metrics shows the two workers and four queue slots occupied, so client scheduling cannot be mistaken
+    // for a failure to reject. Each handler runs for 1 s: a probe sent less than 900 ms after the blockers were
+    // launched cannot have found a freed slot and must be refused; a later one is inconclusive and repeated.
+    let mut attempts = Vec::new();
+    let mut refused_probe = None;
+    for _ in 0..3 {
+        let drained = wait_metric(&app, "tinox_blocking_route_inflight", Duration::from_secs(10), |v| v == 0);
+        assert_eq!(drained, 0, "the blocking route never drained before the probe");
+        let launched = Instant::now();
+        let blockers: Vec<Child> = (0..6).map(|_| spawn_curl(&app, "/slow")).collect();
+        let inflight = wait_metric(&app, "tinox_blocking_route_inflight", Duration::from_secs(5), |v| v >= 6);
+        let full_after = launched.elapsed();
+        let rejected_before = metric(&app, "tinox_blocking_route_rejected_total").unwrap_or(-1);
+        let sent_after = launched.elapsed();
+        let started = Instant::now();
+        let headers = curl(&app, &["-s", "-i", &path(&app, "/slow")]).unwrap_or_default();
+        let took = started.elapsed();
+        let rejected_after = metric(&app, "tinox_blocking_route_rejected_total").unwrap_or(-1);
+        let blocker_statuses: Vec<String> = blockers.into_iter().map(finish).collect();
+        let status = headers.lines().next().unwrap_or("").to_string();
+        let report = format!(
+            "inflight={inflight} full after {full_after:?}, probe sent after {sent_after:?}, took {took:?}, \
+             status {status:?}, rejected {rejected_before}->{rejected_after}, blockers {blocker_statuses:?}"
+        );
+        assert!(blocker_statuses.iter().all(|s| s == "200"), "every blocker fits into 2 workers + 4 slots: {report}");
+        assert_eq!(inflight, 6, "blockers never occupied the pool and queue: {report}");
+        if headers.starts_with("HTTP/1.1 503") {
+            refused_probe = Some((headers, took, report));
+            break;
+        }
+        assert!(sent_after >= Duration::from_millis(900), "a full queue accepted excess work: {report}\n{headers}");
+        attempts.push(report);
+    }
+    let (headers, took, report) = refused_probe.unwrap_or_else(|| panic!("no conclusive probe in 3 attempts: {attempts:#?}"));
+    assert!(took < Duration::from_millis(700), "refusal took {took:?}: {report}");
     assert!(headers.to_lowercase().contains("retry-after: 1"), "{headers}");
     assert!(headers.contains("overloaded"), "{headers}");
-    for c in blockers {
-        finish(c);
-    }
     // Once the queue drains the route accepts again.
     let (status, _) = timed(&app, "/slow");
     assert_eq!(status, 200);
