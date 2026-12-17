@@ -4,6 +4,8 @@
  */
 module tinox.core.string
 
+import tinox.core.result
+
 namespace tinox.core.string
 {
     /**
@@ -169,6 +171,26 @@ namespace tinox.core.string
         fn split(s: String, delimiter: String) -> List<String>
         {
             return s.split(delimiter)
+        }
+
+        /**
+         * Parses a complete decimal Int64 (same syntax as String.toInt()).
+         * Malformed or out-of-range input is an error result, not a process abort (#807).
+         */
+        fn parseInt(s: String) -> Result<Int64>
+        {
+            if (s.isInt()) { return Result<Int64>::ok(s.toInt()) }
+            return Result<Int64>::err("invalid Int64: \"" + s + "\"")
+        }
+
+        /**
+         * Parses a complete decimal Float64 (same syntax as String.toFloat()).
+         * Malformed or out-of-range input is an error result, not a process abort (#807).
+         */
+        fn parseFloat(s: String) -> Result<Float64>
+        {
+            if (s.isFloat()) { return Result<Float64>::ok(s.toFloat()) }
+            return Result<Float64>::err("invalid Float64: \"" + s + "\"")
         }
 
         /**

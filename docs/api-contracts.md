@@ -120,11 +120,37 @@ until the entry is reclassified on purpose.
 
 **Hazards recorded by the first inventory:**
 
-- `Fs::copyFile` turns a missing or unreadable source into an empty destination, and
-  `Fs::moveFile` then deletes that source (#807).
+- `Fs::copyFile` turned a missing or unreadable source into an empty destination, and
+  `Fs::moveFile` then deleted that source. Fixed in #807: both now throw `IoError`, and the source
+  is only deleted after a successful copy.
 - `Cache::new` accepts `maxSize < 1`, and the first `set` then terminates the process.
-- `Json::parse`/`getField` return `null` both for invalid input and for a missing key (#807).
+- `Json::parse`/`getField` return `null` both for invalid input and for a missing key (#935).
 - `Fs.mutationResult` and `Fs.decodeInfo` are internal helpers that are public only by accident.
+
+### Recoverable results for filesystem, numbers and regex (#807)
+
+Each row compares the selected legacy method with the recoverable path for the four outcomes a
+caller has to tell apart. Every recoverable failure can be handled without ending the process
+(`tests/e2e/recoverable_errors`).
+
+| Method | Success | Absence / no value | Malformed input | Operating-system failure |
+| --- | --- | --- | --- | --- |
+| `Fs::readFile` (before) | text | `""`, same as an empty file | n/a | `""` |
+| `Fs::tryReadFile` (after) | `ok(text)`, `ok("")` for an empty file | `err`, `ENOENT` in `failure()` | n/a | `err` with operation, target and cause |
+| `Fs::copyFile` (before) | copies | a missing source became an empty destination | n/a | `IoError` only for the write |
+| `Fs::copyFile` (after, fixed in place) | copies | `IoError`, no destination | n/a | `IoError` |
+| `Fs::moveFile` (before) | moves | empty destination, source deleted | n/a | source deleted even when unreadable |
+| `Fs::moveFile` (after, fixed in place) | moves | `IoError`, source kept | n/a | `IoError`, source kept |
+| `String.toInt()` (unchanged) | value | n/a | terminates the process | n/a |
+| `Strings::parseInt` (new) | `ok(value)`, `ok(0)` for `"0"` | n/a | `err("invalid Int64: ...")`, also when out of range | n/a |
+| `String.toFloat()` (unchanged) | value | n/a | terminates the process | n/a |
+| `Strings::parseFloat` (new) | `ok(value)` | n/a | `err("invalid Float64: ...")`, also when out of range | n/a |
+| `Regex::findFirst` (unchanged) | first match | `""`, same as an empty match | `RegexError` | n/a |
+| `Regex::find` (new) | `some(match)`, `some("")` for an empty match | `none` | `RegexError` | n/a |
+
+The legacy paths are unchanged except `copyFile`/`moveFile`. Their old behavior silently
+destroyed data, so they were fixed in place and keep their signatures. The JSON parse and
+lookup gaps are tracked separately because they ship with a `json` package release.
 
 ### Migration: absence
 
@@ -195,7 +221,7 @@ class Main
         {
             println("failed: " + outcome.failure().target)
         }
-        // Before: Fs::moveFile(from, to)  (an unreadable source became an empty file and was deleted)
+        // tryMoveFile is an atomic rename (same device only); Fs::moveFile also crosses devices.
         const moved = Fs::tryMoveFile("/nonexistent/a", "/nonexistent/b")
         println("move ok: " + (!moved.isErr()).toString())
         return 0
@@ -203,6 +229,38 @@ class Main
 }
 // expect: failed: /nonexistent/input.txt
 // expect: move ok: false
+```
+
+Numbers and regular expressions have the same shape. `String.toInt()`/`toFloat()` terminate
+the process on malformed input, `Strings::parseInt`/`parseFloat` return a `Result`. `Regex::findFirst`
+returns `""` both for no match and for an empty match, `Regex::find` returns an `Option`.
+
+```tinox
+import tinox.core.string
+import tinox.core.regex
+import tinox.core.result
+import tinox.core.option
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        // Before: const port = "80a".toInt()  (terminates the process)
+        const port = Strings::parseInt("80a")
+        if (port.isErr())
+        {
+            println(port.getError())
+        }
+        println("retries: " + Strings::parseInt("0").unwrapOr(3).toString())
+        // Before: Regex::findFirst("x*", s) == ""  (no match and an empty match look the same)
+        const found = Regex::find("[0-9]+", "no digits")
+        println("digits found: " + found.isSome().toString())
+        return 0
+    }
+}
+// expect: invalid Int64: "80a"
+// expect: retries: 0
+// expect: digits found: false
 ```
 
 ### Migration: typed-exception
@@ -324,11 +382,13 @@ Source paths are relative to `crates/` unless marked otherwise.
 | `Option.unwrap`, `Result.unwrap` | Throw a String on None/Err | Deliberate precondition / exception conversion; unchanged |
 | `Stack.pop/peek` (`tinox-core/.../collections`) | Throw `"Stack is empty"` | Existing throwing precondition; optional variants are future work |
 | `Env::getVar`, `envGet` (`runtime/runtime.c`) | `""` for unset and present-empty variables | Absence; future optional API must inspect environment presence directly |
-| `Regex::findFirst`, `regexFindFirst` (`runtime/runtime.c`) | Public `Regex::findFirst` throws for invalid syntax; raw `regexFindFirst` aborts. Both return `""` for no match or an empty match. | Invalid input is visible; distinguishing absence from an empty match remains future work. See [Regex contracts](regex.md). |
-| `Fs::readFile`, `fileReadAllText` (`runtime/runtime.c`) | Open failure returns `""`; reads can return partial text without reporting read/close errors | Expected operational failure; requires a new runtime operation carrying error detail |
+| `Regex::findFirst`, `regexFindFirst` (`runtime/runtime.c`) | Public `Regex::findFirst` throws for invalid syntax; raw `regexFindFirst` aborts. Both return `""` for no match or an empty match. | Invalid input is visible. `Regex::find` returns `Option<String>`, which separates no match (none) from an empty match (`some("")`) (#807). See [Regex contracts](regex.md). |
+| `Fs::readFile`, `fileReadAllText` (`runtime/runtime.c`) | Open failure returns `""`; reads can return partial text without reporting read/close errors | Unchanged legacy path; checked alternative `Fs::tryReadFile` |
 | `Fs::writeFile`, `fileWriteAllText` | Open/write/close errors are discarded | Expected operational failure; requires a new checked runtime operation |
 | `Fs::stat/isFile/isDirectory/isSymlink/listEntries/rename/deleteDirectory/deleteDirectoryRecursive/realPath/homeDirectory` | Checked additive filesystem APIs; stat returns nullable absence only for ENOENT/ENOTDIR, other failures throw; mutations and enumeration expose errors | Explicit #508 nullable contract; see [filesystem contracts](filesystem.md). Existing empty-only deleteDirectory now throws on failure |
-| `Fs::appendFile/copyFile/moveFile` | Compose unchecked reads/writes; move then deletes source | Operational failure and cleanup; do not build Result wrappers on these methods |
+| `Fs::appendFile` | Failures are discarded | Unchanged legacy path; checked alternative `Fs::tryAppendFile` |
+| `Fs::copyFile/moveFile` | Since #807: bounded copy that throws `IoError`; move deletes the source only after a successful copy | Fixed in place (the old behavior lost data); `tryCopyFile`/`tryMoveFile` return `IoResult` |
+| `String.toInt/toFloat` (`tinox_string_to_int`) | Terminate the process on malformed or out-of-range input | Precondition (`isInt`/`isFloat`), or the recoverable `Strings::parseInt/parseFloat -> Result` (#807) |
 | `File::exists`, `fileExists` | Uses `fopen`; false can mean missing or inaccessible | Existing predicate cannot diagnose an I/O failure |
 | `Socket` (`tinox-core/.../socket`) | Raw descriptors, `-1`, Bool, or String results | Expected network failure; migrate only with captured OS detail and documented close ownership |
 | `Process::run`, `ProcessResult` | Captures stdout/stderr, exitCode, timedOut; documents signal/127 conventions | Existing domain outcome; preserve detail and timeout status |

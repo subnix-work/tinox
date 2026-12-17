@@ -1,5 +1,7 @@
 module tinox.core.regex
 
+import tinox.core.option
+
 namespace tinox.core.regex
 {
     extern fn tinoxRegexPatternError(pattern: String, icase: Int64) -> String
@@ -63,6 +65,22 @@ namespace tinox.core.regex
         {
             let flags = Regex::checkedFlags(pattern, ignoreCase)
             return tinoxRegexFindFirst(pattern, text, flags)
+        }
+
+        // Distinguishes no match (none) from an empty match (some("")), which
+        // findFirst reports identically as "" (#807).
+        @Throws(RegexError)
+        fn find(pattern: String, text: String) -> Option<String>
+        {
+            return Regex::findWithOptions(pattern, text, false)
+        }
+
+        @Throws(RegexError)
+        fn findWithOptions(pattern: String, text: String, ignoreCase: Bool) -> Option<String>
+        {
+            let flags = Regex::checkedFlags(pattern, ignoreCase)
+            if (tinoxRegexIsMatch(pattern, text, flags) == 0) { return Option<String>::none() }
+            return Option<String>::some(tinoxRegexFindFirst(pattern, text, flags))
         }
 
         @Throws(RegexError)

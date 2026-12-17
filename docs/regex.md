@@ -34,6 +34,8 @@ class Main
 
 `isMatch` returns false for a valid non-match. `findFirst` returns an empty
 String for both no match and an empty match, preserving its existing contract.
+`find`/`findWithOptions` return `Option<String>`: `none` for no match, and
+`some("")` for an empty match (#807).
 `findAll` returns non-overlapping matches. Replacement text is literal, with
 no capture-group expansion. `split` retains the legacy match-list behavior;
 it does not tokenize the subject around delimiters. Empty-subject and
