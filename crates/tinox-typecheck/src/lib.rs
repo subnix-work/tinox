@@ -3624,7 +3624,7 @@ impl TypeChecker {
                 }
                 sig.return_type.clone()
             }
-            ExprKind::New { class, args, .. } => {
+            ExprKind::New { class, args, type_args } => {
                 // Bug 508 (#834): same visibility rule as a struct literal (#640) -- constructing a class that is
                 // neither declared nor imported must not pass the checker.
                 if !self.known_class_names.contains(class)
@@ -3639,7 +3639,19 @@ impl TypeChecker {
                 for arg in args {
                     self.infer_type(arg);
                 }
-                ValueType::Named(class.clone(), vec![])
+                // Bug 521 (#877): explicit type arguments bind the instance's type parameters.
+                let targs: Vec<ValueType> = type_args.iter().map(Self::type_to_value).collect();
+                if !targs.is_empty() {
+                    let expected = self.class_type_params.get(class).map(|tps| tps.len()).unwrap_or(0);
+                    if self.known_class_names.contains(class) && expected != targs.len() {
+                        self.errors.push(Error::new(
+                            expr.span,
+                            format!("'{class}' takes {expected} type argument(s), but {} were given", targs.len()),
+                        ));
+                        return ValueType::Named(class.clone(), vec![]);
+                    }
+                }
+                ValueType::Named(class.clone(), targs)
             }
             ExprKind::StructLiteral { name, fields } => {
                 // B2: for generic classes, unify the type arguments from
