@@ -126,3 +126,25 @@ jobs:
             target/review/advisories.json
           if-no-files-found: error
 
+  # #809: the supported service stack installs reproducibly in frozen mode (clean and warm cache,
+  # tinox.lock byte-identical). Needs the registry, hence the scheduled lane.
+  frozen-stack-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libgc-dev zlib1g-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Frozen install of the supported stack
+        run: |
+          cargo build --release -p tinox
+          scripts/frozen_stack_consumer.sh target/release/tinox
+

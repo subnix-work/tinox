@@ -164,6 +164,7 @@ fn print_help() {
     println!("  tinox sources                    Inspect installed/local dependency sources");
     println!("  tinox install              Download and install all dependencies");
     println!("  tinox install --update     Re-pin tinox.lock instead of verifying against it");
+    println!("  tinox install --frozen     Install exactly what tinox.lock pins; fail instead of changing it");
     println!("  tinox add <g> <a> <v> <u>  Add a dependency and install it");
     println!("  tinox package              Pack src/ into <name>-<version>.tar.gz");
     println!("  tinox publish              Pack and upload to a registry (needs [package] group + TINOX_CENTRAL_ADMIN_KEY)");

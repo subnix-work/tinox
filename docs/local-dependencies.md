@@ -39,6 +39,7 @@ is ignored by Git. `tinox package` and `tinox publish` reject active overrides;
 remove the file, install and test published dependencies before distributing a
 package. Overrides are never included in package archives or dependency manifests.
 Without this file, ordinary installed-package resolution is unchanged.
+`tinox install --frozen` refuses active overrides ([reproducible installs](frozen-install.md)).
 
 ## Extended stdlib lanes
 
