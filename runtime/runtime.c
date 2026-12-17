@@ -3570,8 +3570,10 @@ static char* service_error;
 static pthread_t service_coordinator_thread;
 static atomic_bool service_health_stop;
 static int service_pipe[2] = { -1, -1 };
-static volatile sig_atomic_t service_signal_fd = -1;
-static volatile sig_atomic_t service_signal_pending;
+// Lock-free atomics (asserted above), not volatile sig_atomic_t: the handler can run on any thread
+// and the watchdog thread reads the flag, and sig_atomic_t only covers the interrupted thread (Bug 536).
+static atomic_int service_signal_fd = -1;
+static atomic_int service_signal_pending;
 extern int64_t __tinox_service_ready_checks(void) __attribute__((weak));
 extern int64_t __tinox_service_live_checks(void) __attribute__((weak));
 extern void __tinox_service_stop_hooks(void) __attribute__((weak));
@@ -3617,9 +3619,10 @@ void serviceRequestShutdown(void) {
 static void service_signal_handler(int signal_number) {
     (void)signal_number;
     int saved = errno;
-    service_signal_pending = 1;
+    atomic_store(&service_signal_pending, 1);
     char byte = 1;
-    if (service_signal_fd >= 0) { ssize_t ignored = write(service_signal_fd, &byte, 1); (void)ignored; }
+    int fd = atomic_load(&service_signal_fd);
+    if (fd >= 0) { ssize_t ignored = write(fd, &byte, 1); (void)ignored; }
     errno = saved;
 }
 static void service_record_error(const char* context, int include_thread_error) {
@@ -3700,7 +3703,7 @@ static void* service_watchdog(void* unused) {
     (void)unused;
     while (!atomic_load(&service_complete)) {
         // Health callbacks can block; signal deadlines must not depend on them.
-        if (service_signal_pending) service_request_if_active();
+        if (atomic_load(&service_signal_pending)) service_request_if_active();
         int64_t now_ms = task_clock_ms();
         int64_t shutdown_at = atomic_load(&service_shutdown_at);
         if (shutdown_at && now_ms - shutdown_at >= service_shutdown_limit)
@@ -3767,7 +3770,7 @@ void tinox_service_begin(int64_t expected, int64_t startup_ms, int64_t shutdown_
     for (int i = 0; i < service_expected; i++) service_ports[i] = -1;
     atomic_store(&service_started_at, task_clock_ms());
     if (pipe2(service_pipe, O_NONBLOCK | O_CLOEXEC) < 0) task_fatal("service self-pipe creation failed");
-    service_signal_fd = service_pipe[1];
+    atomic_store(&service_signal_fd, service_pipe[1]);
     struct sigaction action = {0};
     action.sa_handler = service_signal_handler;
     sigemptyset(&action.sa_mask);
