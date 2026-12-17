@@ -123,3 +123,14 @@ fn compiler_toml_syntax_is_consistent_across_commands() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn shared_manifest_contract_matches_python_tomllib() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/manifest_contract.py");
+    let out = Command::new("python3")
+        .arg(fixture)
+        .args([env!("CARGO_BIN_EXE_tinox"), VERSION])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
