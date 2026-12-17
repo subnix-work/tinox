@@ -1,0 +1,13 @@
+databaseChangeLog:
+  - changeSet:
+      id: 1
+      author: reference
+      tag: v1
+      changes:
+        - createTable:
+            tableName: items
+            columns:
+              - column: { name: id, type: bigint, autoIncrement: true, constraints: { primaryKey: true } }
+              - column: { name: sku, type: varchar(40), constraints: { nullable: false, unique: true } }
+              - column: { name: name, type: varchar(100), constraints: { nullable: false } }
+              - column: { name: stock, type: bigint, constraints: { nullable: false } }

@@ -1,0 +1,9 @@
+import tinox.core.json
+
+// Request body for a stock adjustment (positive: receive, negative: ship).
+@JsonSerializable
+class StockChange
+{
+    @Range(-100000,100000)
+    var delta: Int64
+}

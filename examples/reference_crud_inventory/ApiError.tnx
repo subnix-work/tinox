@@ -1,0 +1,8 @@
+import tinox.core.json
+
+// Error body of a failed request: {"error": "..."}.
+@JsonSerializable
+class ApiError
+{
+    var error: String
+}

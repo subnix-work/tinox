@@ -1,0 +1,17 @@
+// Authenticated CRUD reference service (#825): see README.md.
+import InventoryController
+
+@Service(30000, 10000)
+class Main
+{
+    fnc main() -> Int32
+    {
+        while (serviceBoundPort(0) < 0)
+        {
+            sleep(5)
+        }
+        println("listening " + serviceBoundPort(0).toString())
+        serviceAwaitShutdown()
+        return 0
+    }
+}
