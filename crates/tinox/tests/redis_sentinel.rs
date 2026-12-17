@@ -2,6 +2,8 @@
 //! (one master, one replica, one sentinel).
 #![cfg(unix)]
 
+mod redis_common;
+
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -29,15 +31,12 @@ fn wait_port(port: u16) {
     panic!("port {port} never opened");
 }
 
-fn server(port: u16, extra: &[&str]) -> Proc {
-    Proc(
+fn server(port: u16, extra: &[&str]) -> redis_common::Server {
+    redis_common::start(
+        port,
         Command::new("redis-server")
             .args(["--port", &port.to_string(), "--save", "", "--appendonly", "no", "--bind", "127.0.0.1"])
-            .args(extra)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn redis-server"),
+            .args(extra),
     )
 }
 
@@ -87,9 +86,7 @@ fn sentinel_discovery_follows_a_real_failover() {
     }
     let (master, replica, sentinel, dead) = (free_port(), free_port(), free_port(), free_port());
     let _m = server(master, &[]);
-    wait_port(master);
     let _r = server(replica, &["--replicaof", "127.0.0.1", &master.to_string()]);
-    wait_port(replica);
 
     let dir = std::env::temp_dir().join(format!("tinox-redis-sentinel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
