@@ -1,0 +1,26 @@
+# Release candidate evidence (#832). Copy to docs/releases/evidence/<version>.toml and run
+#   python3 scripts/release_gate.py docs/releases/evidence/<version>.toml
+# Every gate must be "pass" for the candidate commit, with immutable evidence (a link containing the
+# candidate SHA, a CI run id, a release asset or an image digest).
+
+scorecard = "docs/releases/scorecards/<version>.toml"   # reviewed scorecard, docs/release-scorecard.md
+
+[candidate]
+version = "<version>"
+commit = "<full 40-character SHA>"
+
+[findings]
+critical_correctness = 0   # unresolved critical correctness findings
+critical_security = 0      # unresolved critical security findings
+
+[performance]
+unexplained_regressions = []   # each regression against the previous release without an explanation
+
+[gates.make_check]
+status = "pass"
+commit = "<full 40-character SHA>"
+evidence = ["https://github.com/subnix-work/tinox/actions/runs/<id>"]
+
+# ... one [gates.<id>] table each for: conformance, native_x86_64, native_arm64, artifacts_verified,
+# docs_current, service_acceptance, concurrency_repetitions, sanitizers, endurance, security_signoff,
+# performance_comparison
