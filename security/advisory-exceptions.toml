@@ -1,0 +1,13 @@
+# Accepted dependency advisories (#814, docs/dependency-review.md).
+#
+# An entry lets `scripts/dependency_inventory.py policy` qualify a build despite a finding. Every
+# field is required; an entry missing one, or past its expiry date, blocks qualification instead.
+# Keep the reason non-sensitive: if the risk assessment reveals how Tinox is exploitable, track it
+# privately (SECURITY.md) and reference only the private tracking id here.
+#
+# [[exception]]
+# id = "RUSTSEC-0000-0000"      # advisory id or alias as reported
+# owner = "maintainer handle"   # who re-evaluates it
+# expires = 2027-01-31          # re-evaluate by this date
+# issue = "#123"                # tracking issue (or private id)
+# reason = "the affected function is not called by Tinox"

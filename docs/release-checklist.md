@@ -24,6 +24,7 @@ All of them must be recorded as `pass` **for the candidate commit**:
 | `concurrency_repetitions` | repeated concurrency qualification lane (#802) |
 | `sanitizers` | sanitizer and checked-runtime jobs (#816) |
 | `endurance` | 72-hour endurance report (#829) |
+| `dependency_review` | `dependency_inventory.py` inventory, advisories and `policy --release` on x86-64 and ARM64, compared with the previous release's inventory (#814, `docs/dependency-review.md`) |
 | `security_signoff` | pre-release security review sign-off (#818) |
 | `performance_comparison` | comparison against the previous release (#819) |
 

@@ -38,6 +38,7 @@ GATES = {
     'concurrency_repetitions': 'repeated concurrency qualification lane (#802)',
     'sanitizers': 'sanitizer and checked-runtime jobs (#816)',
     'endurance': '72-hour release candidate endurance run (#829)',
+    'dependency_review': 'dependency inventory and advisory policy with --release, both architectures (#814)',
     'security_signoff': 'pre-release security review sign-off (#818)',
     'performance_comparison': 'performance comparison against the previous release (#819)',
 }
