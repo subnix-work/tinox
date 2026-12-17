@@ -42,13 +42,18 @@ class Metrics(unittest.TestCase):
             (root / "runs.jsonl").write_text("")
             with self.assertRaisesRegex(ValueError, "matrix"):
                 read(root)
+            # A run that declares its stacks (#823) needs every declared contract, Rust included.
+            meta.write_text(json.dumps({"stacks": ["tinox", "go", "rust"],
+                                        "contracts": {"tinox": "passed", "go": "passed"}}))
+            with self.assertRaisesRegex(ValueError, "contracts"):
+                read(root)
 
     def test_committed_measurement_matrix_and_metrics(self):
         root = Path(__file__).resolve().parent
-        for directory in ["results", "pilot", "peak"]:
+        for directory, outcomes in [("results", 6), ("pilot", 6), ("peak", 2), ("three-stack", 9)]:
             with self.subTest(directory=directory):
                 rows = read(root / directory)
-                self.assertEqual(len(list(compare(rows))), 2 if directory == "peak" else 6)
+                self.assertEqual(len(list(compare(rows))), outcomes)
                 self.assertEqual(render(rows), (root / directory / "metrics.csv").read_text())
         with self.assertRaisesRegex(ValueError, "matrix"):
             read(root / "interrupted")

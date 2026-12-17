@@ -10,7 +10,7 @@ from pathlib import Path
 import statistics
 import io
 
-from run import RATES, PILOT, PEAK, STACKS, schedule
+from run import RATES, PILOT, PEAK, LEGACY_STACKS, schedule
 
 
 def percentile(sorted_us, fraction):
@@ -52,15 +52,16 @@ def summarize(root, row):
 
 def read(root):
     meta = json.loads((root / "environment.json").read_text())
-    if meta["contracts"] != {stack: "passed" for stack in STACKS}:
-        raise ValueError("Both contracts must pass before interpretation")
+    stacks = meta.get("stacks", LEGACY_STACKS)
+    if meta["contracts"] != {stack: "passed" for stack in stacks}:
+        raise ValueError("All contracts must pass before interpretation (every measured stack)")
     entries = [json.loads(line) for line in (root / "runs.jsonl").read_text().splitlines()]
     pilot = meta.get("pilot", True)
     peak = meta.get("peak", False)
     grid = PEAK if peak else PILOT if pilot else RATES
     expected = {(kind, stack, iteration, phase, rate, seconds)
                 for kind, rates in grid.items()
-                for stack in STACKS for iteration in (1, 2)
+                for stack in stacks for iteration in (1, 2)
                 for phase, rate, seconds in schedule(rates, pilot, peak)}
     keys = [(r["kind"], r["stack"], r["iteration"], r["phase"], r["rate"], r["seconds"])
             for r in entries]
@@ -74,7 +75,7 @@ def read(root):
 
 def compare(rows):
     for kind in dict.fromkeys(r["kind"] for r in rows):
-        for stack in STACKS:
+        for stack in dict.fromkeys(r["stack"] for r in rows):
             by_rate = collections.defaultdict(list)
             for row in rows:
                 if row["stack"] == stack and row["kind"] == kind and row["phase"] == "sweep":
