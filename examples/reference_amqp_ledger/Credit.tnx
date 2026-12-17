@@ -1,0 +1,16 @@
+import tinox.core.db
+
+// One applied credit. `message_id` is unique: it is the durable idempotency key (#826).
+@Entity
+@Table("credits")
+class Credit
+{
+    @Id @GeneratedValue
+    var id: Int64
+    @Column("message_id")
+    var messageId: String
+    @Column("account")
+    var account: String
+    @Column("amount")
+    var amount: Int64
+}

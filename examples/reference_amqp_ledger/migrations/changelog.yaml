@@ -1,0 +1,12 @@
+databaseChangeLog:
+  - changeSet:
+      id: 1
+      author: reference
+      changes:
+        - createTable:
+            tableName: credits
+            columns:
+              - column: { name: id, type: bigint, autoIncrement: true, constraints: { primaryKey: true } }
+              - column: { name: message_id, type: varchar(200), constraints: { nullable: false, unique: true } }
+              - column: { name: account, type: varchar(100), constraints: { nullable: false } }
+              - column: { name: amount, type: bigint, constraints: { nullable: false } }

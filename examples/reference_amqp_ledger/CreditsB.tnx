@@ -1,0 +1,17 @@
+import tinox.core.amqp091
+import CreditHandler
+
+// Consumer B of two on the same queue: prefetch 1 each, so at most two credits are in flight (#826).
+@ApplicationComponent
+@Amqp091Consumer("127.0.0.1", 5672, "/", "tinox", "tinox", "ledger.credits")
+class CreditsB
+{
+    @Inject var handler: CreditHandler
+
+    @OnMessage
+    @MessageFailure(3, 50, "ledger.dlq")
+    fn onMessage(msg: AmqpMessage091) -> Nothing
+    {
+        this.handler.handle("B", msg)
+    }
+}

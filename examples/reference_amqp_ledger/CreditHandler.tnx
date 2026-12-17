@@ -1,0 +1,70 @@
+import tinox.core.amqp091
+import Ledger
+import CreditService
+
+// Shared by both consumers (#826): parses the message, applies it once, records the outcome.
+@ApplicationComponent
+class CreditHandler
+{
+    @Inject var ledger: Ledger
+    @Inject var credits: CreditService
+
+    fn handle(consumer: String, msg: AmqpMessage091) -> Nothing
+    {
+        var text: String = ""
+        for i in 0..msg.body.len()
+        {
+            text = text + fromCharCode(msg.body[i])
+        }
+        const attempt = this.ledger.attempt(msg.messageId)
+        println("handle " + msg.messageId + " by " + consumer + " attempt " + attempt.toString() +
+            " redelivered=" + msg.redelivered.toString())
+        this.ledger.enter()
+        try
+        {
+            const outcome = this.process(msg.messageId, text, attempt)
+            this.ledger.leave(outcome)
+            println(outcome + " " + msg.messageId)
+        }
+        catch (e: String)
+        {
+            this.ledger.leave("failed")
+            throw e
+        }
+    }
+
+    private fn process(id: String, text: String, attempt: Int64) -> String
+    {
+        const parts = text.split(" ")
+        if (parts.len() != 2 || id == "")
+        {
+            throw "malformed credit '" + text + "'"
+        }
+        var amount: Int64 = 1
+        if (parts[1] == "flaky")
+        {
+            if (attempt == 1)
+            {
+                throw "transient failure for " + id
+            }
+        }
+        else if (parts[1] == "slow")
+        {
+            sleep(1500)
+        }
+        else
+        {
+            // toInt() aborts the process on untrusted input: validate first, fail the message instead.
+            if (!parts[1].isInt())
+            {
+                throw "invalid amount '" + parts[1] + "'"
+            }
+            amount = parts[1].toInt()
+            if (amount <= 0)
+            {
+                throw "invalid amount '" + parts[1] + "'"
+            }
+        }
+        return this.credits.apply(id, parts[0], amount) ? "applied" : "duplicate"
+    }
+}
