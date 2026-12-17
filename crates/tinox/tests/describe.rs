@@ -281,3 +281,13 @@ fn annotations_use_source_overrides_and_queries_can_run_without_a_project() {
     );
     project.query(&["@GET::missing"], false);
 }
+
+/// Bug 539: a class shares its file's import path with the `extern fn`s declared next to it, so a
+/// qualified class name used to be reported as ambiguous with every one of them.
+#[test]
+fn qualified_class_name_wins_over_extern_functions_in_the_same_file() {
+    let project = Project::new();
+    let result = project.query(&["tinox.core.fs.Fs", "--member", "tryReadFile"], true);
+    assert_eq!(result["symbol"]["qualified_name"], "tinox.core.fs.Fs");
+    assert_eq!(result["symbol"]["members"][0]["return_type"], "IoResult<String>");
+}
