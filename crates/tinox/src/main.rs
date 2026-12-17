@@ -5513,7 +5513,10 @@ fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<Pa
     let fingerprint = || build_cache::fingerprint(ir.as_bytes(), &mode, &options.source, &flags, &link_flags, &inputs);
     let enabled = env::var_os("TINOX_BUILD_CACHE").is_none_or(|v| v != "0")
         && env::var_os("TINOX_RUNTIME_CACHE").is_none_or(|v| v != "0");
-    let key = if enabled { fingerprint() } else { None };
+    let key = if enabled {
+        let _stage = tinox_common::frontend::Stage::new("build-fingerprint");
+        fingerprint()
+    } else { None };
     let force = env::args().any(|arg| arg == "--force");
     if let Some(executable) = build.reuse(key.as_deref(), force) { return Ok(executable); }
     build_cache::trace("miss: compiling application backend");
@@ -5734,7 +5737,10 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
     let toolchain_result = (|| -> Result<(), Failure> {
         let obj_path = format!("{}.o", output_name);
 
-        verify_ir(ir_path)?;
+        {
+            let _stage = tinox_common::frontend::Stage::new("llvm-verify");
+            verify_ir(ir_path)?;
+        }
 
         let (llc_opt_flag, opt_flag) = match opt {
             OptLevel::Release => ("-O3", "-O3"),
@@ -5756,6 +5762,7 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
 
         if opt_available {
             let bc_path = format!("{}.opt.bc", output_name);
+            let _stage = tinox_common::frontend::Stage::new("llvm-opt");
             let opt_status = Command::new("opt")
                 .args([opt_flag, "-o", &bc_path, ir_path])
                 .output()
@@ -5768,6 +5775,7 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
             bc_path_opt = None;
         }
 
+        let llc_stage = tinox_common::frontend::Stage::new("llvm-llc");
         let llc_status = Command::new("llc")
             .args([
                 llc_opt_flag,
@@ -5781,6 +5789,7 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
             .map_err(|e| format!("llc failed: {}", e))?;
 
         diagnostics::tool_output("llc", llc_status)?;
+        drop(llc_stage);
 
         if let Some(bc_path) = bc_path_opt {
             let _ = fs::remove_file(&bc_path);
@@ -5789,6 +5798,7 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
         let runtime_src = &options.source;
         let runtime_flags: Vec<&str> = options.flags.iter().map(String::as_str).collect();
         let runtime_obj = format!("{}_runtime.o", output_name);
+        let runtime_stage = tinox_common::frontend::Stage::new("runtime");
         let runtime_link_path = match runtime_cache::runtime_object(runtime_src, &runtime_flags)? {
             Some(path) => path.to_string_lossy().into_owned(),
             None => {
@@ -5801,12 +5811,14 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
                 runtime_obj.clone()
             }
         };
+        drop(runtime_stage);
 
         // -lz: WebSocket permessage-deflate (issue #122, RFC 7692) raw-deflate
         // wrappers in runtime.c. Unlike -lssl/-lcrypto (opt-out via TINOX_TLS,
         // since OpenSSL isn't always available in minimal build environments),
         // zlib is assumed always present — same tier as -lm/-lpthread/-lgc, no
         // opt-out needed.
+        let _link_stage = tinox_common::frontend::Stage::new("link");
         let mut link_args = vec![obj_path.as_str(), runtime_link_path.as_str(), "-o", output_name];
         link_args.extend(options.link_flags.iter().map(String::as_str));
         if let Some(trace) = trace {
