@@ -1,0 +1,22 @@
+228,430,412 (100.0%)  PROGRAM TOTALS
+Ir                   file:function
+46,381,369 (20.30%)  ???:local_scan [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+40,179,194 (17.59%)  ???:local_allocate_small [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+22,471,125 ( 9.84%)  ???:json_parse_string_raw [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+21,338,125 ( 9.34%)  ???:mark_drain [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+20,516,803 ( 8.98%)  ???:span_mark [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+19,855,239 ( 8.69%)  ???:json_parse_value'2 [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 7,800,876 ( 3.41%)  /usr/src/debug/glibc/glibc/stdlib/strtod_l.c:____strtod_l_internal [/usr/lib/libc.so.6]
+ 6,307,686 ( 2.76%)  ???:tinox_map_get [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 5,919,849 ( 2.59%)  ???:local_allocate_trace.constprop.1 [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 4,934,498 ( 2.16%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
+ 4,242,309 ( 1.86%)  benchmarks/json_string/Main.tnx:Main_walk'2
+ 3,460,125 ( 1.51%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strcmp-avx2.S:__strncmp_avx2 [/usr/lib/libc.so.6]
+ 3,280,665 ( 1.44%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strcmp-avx2.S:__strcmp_avx2 [/usr/lib/libc.so.6]
+ 3,105,607 ( 1.36%)  ???:local_collect_from [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 2,907,252 ( 1.27%)  /usr/src/debug/glibc/glibc/stdlib/strtod_l.c:str_to_mpn.part.0.constprop.0 [/usr/lib/libc.so.6]
+ 1,930,143 ( 0.84%)  ~/.tinox/repository/central/tinox.core/json/1.1.13/tinox/core/json/JsonValue.tnx:Main_walk'2
+ 1,925,739 ( 0.84%)  ???:tinox_map_keys [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 1,807,885 ( 0.79%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
+ 1,189,206 ( 0.52%)  /usr/src/debug/glibc/glibc/stdlib/strtod_l.c:round_and_return [/usr/lib/libc.so.6]
+   959,757 ( 0.42%)  ???:tinox_string_length [<tmp>/json-string-prof-swbc2z7i/bench-tinox]

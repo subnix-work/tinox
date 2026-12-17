@@ -1,0 +1,8 @@
+import tinox.core.json
+import Order
+
+@JsonSerializable
+class Catalog
+{
+    var orders: List<Order>
+}

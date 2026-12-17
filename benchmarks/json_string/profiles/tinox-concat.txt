@@ -1,0 +1,13 @@
+25,857,627,958 (100.0%)  PROGRAM TOTALS
+Ir                       file:function
+10,820,321,656 (41.85%)  ???:local_scan [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 4,351,510,177 (16.83%)  ???:mark_drain [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 4,214,965,325 (16.30%)  ???:span_mark [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+ 2,821,196,414 (10.91%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/libc.so.6]
+ 2,808,573,096 (10.86%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/libc.so.6]
+   574,799,013 ( 2.22%)  ???:local_collect_from [<tmp>/json-string-prof-swbc2z7i/bench-tinox]
+   222,983,139 ( 0.86%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
+The following files chosen for auto-annotation could not be found:
+  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S
+  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S

@@ -1,0 +1,22 @@
+174,758,876 (100.0%)  PROGRAM TOTALS
+Ir                   file:function
+33,723,942 (19.30%)  /usr/src/debug/gc/bdwgc/extra/../mark.c:GC_mark_from.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
+22,470,708 (12.86%)  ???:json_parse_string_raw [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+19,808,712 (11.33%)  ???:json_parse_value'2 [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+17,913,180 (10.25%)  /usr/src/debug/gc/bdwgc/./include/private/gc_pmark.h:GC_push_contents_hdr.isra.0 [/usr/lib/libgc.so.1.5.6]
+16,267,379 ( 9.31%)  /usr/src/debug/gc/bdwgc/extra/../thread_local_alloc.c:GC_malloc_kind [/usr/lib/libgc.so.1.5.6]
+ 7,800,876 ( 4.46%)  /usr/src/debug/glibc/glibc/stdlib/strtod_l.c:____strtod_l_internal [/usr/lib/libc.so.6]
+ 6,227,043 ( 3.56%)  ???:tinox_map_get [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+ 4,242,309 ( 2.43%)  benchmarks/json_string/Main.tnx:Main_walk'2
+ 3,810,852 ( 2.18%)  /usr/src/debug/glibc/glibc/elf/../sysdeps/x86_64/tls_get_addr.S:__tls_get_addr [/usr/lib/ld-linux-x86-64.so.2]
+ 3,653,144 ( 2.09%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strcmp-avx2.S:__strncmp_avx2 [/usr/lib/libc.so.6]
+ 3,648,583 ( 2.09%)  /usr/src/debug/gc/bdwgc/extra/../reclaim.c:GC_reclaim_generic.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
+ 3,261,557 ( 1.87%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strcmp-avx2.S:__strcmp_avx2 [/usr/lib/libc.so.6]
+ 2,907,252 ( 1.66%)  /usr/src/debug/glibc/glibc/stdlib/strtod_l.c:str_to_mpn.part.0.constprop.0 [/usr/lib/libc.so.6]
+ 2,358,379 ( 1.35%)  /usr/src/debug/gc/bdwgc/extra/../allchblk.c:GC_allochblk_nth [/usr/lib/libgc.so.1.5.6]
+ 1,930,143 ( 1.10%)  ~/.tinox/repository/central/tinox.core/json/1.1.13/tinox/core/json/JsonValue.tnx:Main_walk'2
+ 1,803,500 ( 1.03%)  /usr/src/debug/glibc/glibc/string/../sysdeps/x86_64/multiarch/strlen-avx2.S:__strlen_avx2 [/usr/lib/libc.so.6]
+ 1,632,915 ( 0.93%)  ???:tinox_map_keys [<tmp>/json-string-prof-swbc2z7i/bench-boehm]
+ 1,587,580 ( 0.91%)  /usr/src/debug/gc/bdwgc/extra/../mallocx.c:GC_end_stubborn_change [/usr/lib/libgc.so.1.5.6]
+ 1,571,434 ( 0.90%)  /usr/src/debug/gc/bdwgc/extra/../headers.c:GC_header_cache_miss.lto_priv.0 [/usr/lib/libgc.so.1.5.6]
+ 1,189,206 ( 0.68%)  /usr/src/debug/glibc/glibc/stdlib/strtod_l.c:round_and_return [/usr/lib/libc.so.6]

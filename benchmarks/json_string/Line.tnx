@@ -1,0 +1,9 @@
+import tinox.core.json
+
+@JsonSerializable
+class Line
+{
+    var sku: String
+    var qty: Int64
+    var price: Float64
+}
