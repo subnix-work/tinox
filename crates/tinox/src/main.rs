@@ -964,9 +964,13 @@ fn stage_source_build(
         ("builder", builder_digest.unwrap_or_else(|| format!("unresolved ({builder_tag})"))),
         ("base", base_digest.unwrap_or_else(|| format!("unresolved ({base_image})"))),
     ];
+    let target = docker_target_platform().unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    });
     let info = dockerfile::render_build_info(&dockerfile::BuildInfo {
         compiler_version: version,
-        target: "linux/amd64",
+        target: &target,
         images: &images,
         tls,
         http3,
@@ -1004,6 +1008,42 @@ fn stage_source_build(
     let dockerfile_path = ctx_dir.join("Dockerfile");
     write(dockerfile_path.clone(), &dockerfile_text);
     (dockerfile_path, ctx_dir)
+}
+
+/// The platform `docker build` will produce an image for: an explicit
+/// `DOCKER_DEFAULT_PLATFORM` (the only way `tinox docker` selects a non-native
+/// platform) or else the daemon's own `os/arch`. Hard error when neither can be
+/// determined -- the provenance record must never guess.
+fn docker_target_platform() -> Result<String, String> {
+    if let Ok(p) = std::env::var("DOCKER_DEFAULT_PLATFORM") {
+        if !p.trim().is_empty() {
+            return dockerfile::normalize_platform(&p).map_err(|e| format!("DOCKER_DEFAULT_PLATFORM: {e}"));
+        }
+    }
+    let out = Command::new("docker")
+        .args(["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"])
+        .output()
+        .map_err(|e| format!("cannot run `docker version` to determine the build platform: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot determine the Docker build platform: `docker version` failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    dockerfile::normalize_platform(&String::from_utf8_lossy(&out.stdout))
+        .map_err(|e| format!("unexpected `docker version` platform: {e}"))
+}
+
+/// The `os/arch` of a built image, as Docker reports it.
+fn docker_image_platform(image: &str) -> Result<String, String> {
+    let out = Command::new("docker")
+        .args(["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image])
+        .output()
+        .map_err(|e| format!("cannot inspect image {image}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("cannot inspect image {image}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    dockerfile::normalize_platform(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Pulls `image` (best effort: a locally built builder has no registry copy)
@@ -1139,6 +1179,25 @@ fn docker_build(args: &[String]) {
         Err(e) => {
             eprintln!("error: failed to run docker: {}", e);
             std::process::exit(1);
+        }
+    }
+
+    // The provenance record's "target" must match what was actually built.
+    if source_build {
+        let recorded = docker_target_platform().unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        });
+        match docker_image_platform(&image_ref) {
+            Ok(built) if built == recorded => println!("Image platform: {built}"),
+            Ok(built) => {
+                eprintln!("error: image {image_ref} was built for {built}, but build-info.json records {recorded}");
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
         }
     }
 

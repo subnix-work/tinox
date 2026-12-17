@@ -221,6 +221,27 @@ pub struct BuildInfo<'a> {
     pub files: &'a [String],
 }
 
+/// Normalizes a platform string (`DOCKER_DEFAULT_PLATFORM`, the daemon's
+/// `Server.Os/Server.Arch`, or an image's `Os/Architecture`) to Docker's own
+/// `os/arch` naming, dropping a variant (`linux/arm64/v8` -> `linux/arm64`).
+/// Kernel-style names are mapped to Docker's (`x86_64` -> `amd64`,
+/// `aarch64` -> `arm64`). An empty or malformed value is an error.
+pub fn normalize_platform(raw: &str) -> Result<String, String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let mut parts = lower.split('/');
+    let os = parts.next().unwrap_or("").trim();
+    let arch = parts.next().unwrap_or("").trim();
+    if os.is_empty() || arch.is_empty() || parts.count() > 1 {
+        return Err(format!("invalid Docker platform `{}` (expected os/arch[/variant])", raw.trim()));
+    }
+    let arch = match arch {
+        "x86_64" | "x86-64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    Ok(format!("{os}/{arch}"))
+}
+
 /// Renders the provenance record baked into a `--source-build` image
 /// (`/app/build-info.json`) and written next to the Dockerfile.
 pub fn render_build_info(b: &BuildInfo) -> String {
@@ -250,6 +271,18 @@ mod tests {
 
     fn pk(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn normalize_platform_uses_docker_naming() {
+        assert_eq!(normalize_platform("linux/amd64").unwrap(), "linux/amd64");
+        assert_eq!(normalize_platform("linux/arm64/v8").unwrap(), "linux/arm64");
+        assert_eq!(normalize_platform(" Linux/AARCH64 ").unwrap(), "linux/arm64");
+        assert_eq!(normalize_platform("linux/x86_64").unwrap(), "linux/amd64");
+        assert!(normalize_platform("").is_err());
+        assert!(normalize_platform("linux").is_err());
+        assert!(normalize_platform("linux/").is_err());
+        assert!(normalize_platform("a/b/c/d").is_err());
     }
 
     #[test]
