@@ -249,12 +249,21 @@ fn matches(symbol: &Symbol, query: &str) -> bool {
         || symbol.qualified_name == query
         || symbol.required_import.as_deref() == Some(format!("import {query}").as_str())
 }
+/// An exact qualified-name match wins over symbols that only share the query's import path: every
+/// declaration of a file has the same `required_import`, so `tinox.core.fs.Fs` would otherwise also
+/// match each `extern fn` declared next to class `Fs` and be reported as ambiguous (Bug 539).
 fn lookup<'a>(graph: &'a Graph, query: &str) -> Vec<&'a Symbol> {
-    graph
+    let candidates: Vec<&Symbol> = graph
         .symbols
         .iter()
         .filter(|symbol| matches(symbol, query))
-        .collect()
+        .collect();
+    let exact: Vec<&Symbol> = candidates
+        .iter()
+        .copied()
+        .filter(|symbol| symbol.qualified_name == query)
+        .collect();
+    if exact.is_empty() { candidates } else { exact }
 }
 
 /// For an `@Entity` class, lists the typed query contract of `DB::of(Entity)` as generated members. The stub
