@@ -1364,15 +1364,21 @@ static void tinox_checked_register(const void* p, unsigned char kind) {
         uintptr_t* old_keys = _tinox_ck_keys;
         unsigned char* old_kinds = _tinox_ck_kinds;
         size_t old_cap = _tinox_ck_cap;
-        _tinox_ck_keys = (uintptr_t*)calloc(new_cap, sizeof(uintptr_t));
-        _tinox_ck_kinds = (unsigned char*)calloc(new_cap, 1);
+        // (calloc)/(free) bypass the GC redirection macros above: the table must be invisible to
+        // the collector, or every registered array/map stays reachable forever (Bug 537).
+        _tinox_ck_keys = (uintptr_t*)(calloc)(new_cap, sizeof(uintptr_t));
+        _tinox_ck_kinds = (unsigned char*)(calloc)(new_cap, 1);
+        if (!_tinox_ck_keys || !_tinox_ck_kinds) {
+            fprintf(stderr, "tinox --checked: out of memory for the heap-kind registry\n");
+            abort();
+        }
         _tinox_ck_cap = new_cap;
         _tinox_ck_len = 0;
         for (size_t i = 0; i < old_cap; i++) {
             if (old_keys[i]) _tinox_ck_insert_raw(old_keys[i], old_kinds[i]);
         }
-        free(old_keys);
-        free(old_kinds);
+        (free)(old_keys);
+        (free)(old_kinds);
     }
     _tinox_ck_insert_raw((uintptr_t)p, kind);
     pthread_mutex_unlock(&_tinox_ck_mu);
