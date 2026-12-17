@@ -1,0 +1,59 @@
+// Performance protocol kernel (#819): indexed list reads and writes (sieve of Eratosthenes, 50
+// rounds below 1,000,000). Same output contract and test hooks as kernels/fib.
+import tinox.core.env
+
+class Main
+{
+    fnc sieve(limit: Int64) -> Int64
+    {
+        var composite: List<Bool> = []
+        for i in 0..limit
+        {
+            composite.push(false)
+        }
+        var count: Int64 = 0
+        for i in 2..limit
+        {
+            if (!composite[i])
+            {
+                count = count + 1
+                var j = i * i
+                while (j < limit)
+                {
+                    composite[j] = true
+                    j = j + i
+                }
+            }
+        }
+        return count
+    }
+
+    fnc rounds() -> Int64
+    {
+        var total: Int64 = 0
+        for r in 0..50
+        {
+            total = total + Main::sieve(1000000)
+        }
+        return total
+    }
+
+    fnc main() -> Int32
+    {
+        const slowdown = Env::getVar("BENCH_SLOWDOWN")
+        const extra = slowdown == "" ? 0 : slowdown.toInt()
+        const t0 = now()
+        var checksum = Main::rounds()
+        for i in 0..extra
+        {
+            checksum = Main::rounds()
+        }
+        const t1 = now()
+        if (Env::getVar("BENCH_CORRUPT") == "1")
+        {
+            checksum = checksum + 1
+        }
+        println("checksum=" + checksum.toString() + " elapsed_ms=" + (t1 - t0).toString())
+        return 0
+    }
+}

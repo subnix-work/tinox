@@ -277,6 +277,7 @@ service-benchmark-test:
 	python3 -m unittest discover -s benchmarks/service_latency -p '*_test.py'
 	python3 -m unittest discover -s benchmarks/cross_stack -p '*_test.py'
 	python3 -m unittest discover -s benchmarks/local_gc -p '*_test.py'
+	python3 -m unittest discover -s benchmarks/protocol -p '*_test.py'
 
 # Linux loopback probe with independent Python WebSocket clients (#710).
 .PHONY: ui-sessions

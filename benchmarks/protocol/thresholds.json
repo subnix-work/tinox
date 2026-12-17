@@ -1,0 +1,73 @@
+{
+ "protocol": 1,
+ "kind": "thresholds",
+ "rule": "threshold = max(0.03, 3.0 x (max-min)/median of baseline run medians); noise_limit = 2.0 x worst baseline within-run IQR/median; a regression also needs the candidate's first quartile above the baseline's third quartile",
+ "baseline_runs": [
+  "baseline1",
+  "baseline2",
+  "baseline3",
+  "baseline4",
+  "baseline5"
+ ],
+ "toolchain": {
+  "tinox": "tinox 2.9.11",
+  "tinox_sha256": "949aacacab3b6e9922c10bcf1e59cf0ecdb6c7cc69d8b8084dd47bcd47ca84f2",
+  "clang": "clang version 23.1.7",
+  "libgc": "gc 8.2.12-1",
+  "build_mode": "release"
+ },
+ "metrics": {
+  "fib": {
+   "in_process_ms": {
+    "threshold": 0.03,
+    "noise_limit": 0.0151,
+    "baseline_median_spread": 0.0038,
+    "baseline_medians": [
+     265.0,
+     264.0,
+     264.0,
+     264.0,
+     265.0
+    ]
+   },
+   "end_to_end_ms": {
+    "threshold": 0.03,
+    "noise_limit": 0.0136,
+    "baseline_median_spread": 0.0033,
+    "baseline_medians": [
+     266.076546,
+     265.424962,
+     266.016171,
+     265.759465,
+     266.311009
+    ]
+   }
+  },
+  "sieve": {
+   "in_process_ms": {
+    "threshold": 0.0959,
+    "noise_limit": 0.0885,
+    "baseline_median_spread": 0.032,
+    "baseline_medians": [
+     219.0,
+     219.0,
+     219.0,
+     220.0,
+     226.0
+    ]
+   },
+   "end_to_end_ms": {
+    "threshold": 0.0955,
+    "noise_limit": 0.0809,
+    "baseline_median_spread": 0.0318,
+    "baseline_medians": [
+     221.189467,
+     220.964722,
+     220.850355,
+     220.509449,
+     227.5437
+    ]
+   }
+  }
+ }
+}
