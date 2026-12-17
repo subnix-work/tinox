@@ -39,6 +39,9 @@ impl Server {
     fn conns(&self) -> usize {
         self.lines.lock().unwrap().iter().filter(|l| l.starts_with("CONN ")).count()
     }
+    fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
     fn reqs(&self) -> Vec<String> {
         self.lines.lock().unwrap().iter().filter(|l| l.starts_with("REQ ")).cloned().collect()
     }
@@ -148,7 +151,7 @@ class Main
         const t7 = spawn Main::worker(d, base, 10)
         const t8 = spawn Main::worker(d, base, 10)
         const total = (await t1) + (await t2) + (await t3) + (await t4) + (await t5) + (await t6) + (await t7) + (await t8)
-        println("load ok=" + total.toString() + " opened=" + d.connectionsOpened().toString() + " busy=" + d.busyConnections().toString())
+        println("load ok=" + total.toString() + " opened=" + d.connectionsOpened().toString() + " peak=" + httpPoolStat(d.pool, 6).toString() + " discarded=" + httpPoolStat(d.pool, 4).toString() + " reused=" + d.connectionsReused().toString() + " idle=" + d.idleConnections().toString() + " busy=" + d.busyConnections().toString())
 
         // Lifetime: a connection older than lifetimeMs is not reused.
         const e: HttpClient = HttpClient::create().timeouts(2000, 2000, 8000).__TLS__keepAlive(2, 60000, 100)
@@ -197,7 +200,16 @@ fn verify(out: &str, server: &Server, label: &str) {
     // One POST from the serial block plus at most one from the hang-up case.
     assert!(posts <= 2, "POST must never be replayed: {:?}", server.reqs());
     assert_eq!(field(out, "load", "ok="), 80, "{out}");
-    assert!(field(out, "load", "opened=") <= 3, "pool limit must hold: {out}");
+    // Bug 518 (#859): `opened` is cumulative, so a connection discarded and replaced during the
+    // run legitimately pushes it past the limit. The pool limit is about simultaneous
+    // connections: `peak` must stay within it, and every open beyond the limit must be
+    // explained by a discard (never a silent extra connection).
+    let (opened, peak, discarded) = (field(out, "load", "opened="), field(out, "load", "peak="), field(out, "load", "discarded="));
+    assert!((1..=3).contains(&peak), "{label}: pool limit must hold (peak={peak}): {out}\nserver: {:?}", server.lines());
+    assert!(opened <= 3 + discarded, "{label}: {opened} opens with only {discarded} discards: {out}\nserver: {:?}", server.lines());
+    // One checkout per request, plus at most one replay per discarded stale connection.
+    let checkouts = field(out, "load", "reused=") + opened;
+    assert!((80..=80 + discarded).contains(&checkouts), "{label}: {checkouts} checkouts for 80 requests: {out}");
     assert_eq!(field(out, "load", "busy="), 0, "{out}");
     assert_eq!(field(out, "lifetime", "opened="), 2, "{out}");
     assert!(out.contains("closed failed=true err=HTTP client is closed"), "{out}");

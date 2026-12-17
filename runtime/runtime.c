@@ -10965,6 +10965,7 @@ typedef struct {
     int64_t idle_ms;          // idle connection is dropped after this long
     int64_t lifetime_ms;      // connection is dropped this long after it was created
     int64_t reused, opened, discarded, waits;
+    int64_t peak;             // highest number of simultaneously held connections (idle + in use)
 } TinoxHttpPool;
 
 #define TINOX_HTTP_POOLS 64
@@ -11029,7 +11030,8 @@ int64_t httpPoolClose(int64_t id) {
     return 1;
 }
 
-// what: 0 idle, 1 in use, 2 opened total, 3 reused total, 4 discarded total, 5 pool waits
+// what: 0 idle, 1 in use, 2 opened total, 3 reused total, 4 discarded total, 5 pool waits,
+// 6 peak simultaneous connections
 int64_t httpPoolStat(int64_t id, int64_t what) {
     if (id <= 0 || id >= TINOX_HTTP_POOLS) return -1;
     int64_t v = 0;
@@ -11041,6 +11043,7 @@ int64_t httpPoolStat(int64_t id, int64_t what) {
     else if (what == 3) v = g_http_pools[id].reused;
     else if (what == 4) v = g_http_pools[id].discarded;
     else if (what == 5) v = g_http_pools[id].waits;
+    else if (what == 6) v = g_http_pools[id].peak;
     pthread_mutex_unlock(&g_http_pool_mu);
     return v;
 }
@@ -11087,6 +11090,7 @@ static TinoxHttpConn* http_pool_checkout(int pool, const char* key, TinoxHttpClo
             snprintf(c->key, sizeof(c->key), "%s", key);
             g_http_conns[free_slot] = c;
             p->opened++;
+            if (count + 1 > p->peak) p->peak = count + 1;
             result = c;
             goto done;
         }
