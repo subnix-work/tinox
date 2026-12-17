@@ -4280,13 +4280,28 @@ fn resolve_import_target(
     // additive — it can only resolve imports that previously errored, never
     // change one that already worked.
     if let Some(root) = pm::find_project_root_from(base_dir) {
+        // Bug 514 (#850): a directory module that is the importing file's own directory (e.g.
+        // `tests/tinox/core/array/` for `import tinox.core.array` written in a namespace-mirrored
+        // test) is a self-import, not the module the dotted path names under another root. It is
+        // only used when no other root resolves the import.
+        let own_dir = base_dir.canonicalize().unwrap_or_else(|_| base_dir.to_path_buf());
+        let mut self_hit = None;
         for candidate_root in [root.join("src"), root.join("tests"), root.clone()] {
             if candidate_root == base_dir {
                 continue;
             }
             if let Some(p) = resolve_module_paths(&candidate_root, &rel_file, &rel_dir)? {
+                let is_own_dir = candidate_root.join(&rel_dir).canonicalize().is_ok_and(|d| d == own_dir)
+                    && !candidate_root.join(&rel_file).is_file();
+                if is_own_dir {
+                    self_hit.get_or_insert(p);
+                    continue;
+                }
                 return Ok((p, ImportOrigin::Local));
             }
+        }
+        if let Some(p) = self_hit {
+            return Ok((p, ImportOrigin::Local));
         }
     }
     if let Some(p) = resolve_in_dep_dirs(dep_dirs, &rel_file, &rel_dir)? {
