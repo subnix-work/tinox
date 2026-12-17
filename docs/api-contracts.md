@@ -152,6 +152,28 @@ The legacy paths are unchanged except `copyFile`/`moveFile`. Their old behavior 
 destroyed data, so they were fixed in place and keep their signatures. The JSON parse and
 lookup gaps are tracked separately because they ship with a `json` package release.
 
+### Collection aliasing and copy semantics (#806)
+
+Every covered operation falls into one of three contracts. The table is published
+machine-readably as `collection_contracts` in `tinox reference` (`docs/current/reference.json`).
+`crates/tinox/tests/collection_contracts.rs` verifies it in Debug and Release builds, for empty,
+singleton, duplicate and nested inputs, by mutating each result after the call.
+
+| Contract | Operations | What a caller observes |
+| --- | --- | --- |
+| New, independent list (shallow) | `List.sort()`, `reverse()`, `slice(from, to)`, `filter(f)`, `map(f)`, `Map.keys()`, `Map.values()`, `Sort::quickSort/mergeSort/insertionSort`, `Arrays::bubbleSort/reverseInt` | The receiver or argument is unchanged, and mutating the result never changes it. Elements are copied shallowly: a nested list, map or object is the same instance in both. |
+| In place | `List.push`, `pop`, `insert`, `removeAt`, index assignment, `Map` index assignment, `insert`, `remove` | The receiver itself changes; there is no copy. |
+| Shared (alias) | assignment (`var b = a`), passing a list or map as an argument, `Map.get`/`m[key]` of a stored list or object | Both names refer to the same container. Copy explicitly with `slice(0, xs.len())` when an independent list is needed. |
+
+**Compatibility (corrected behavior).** Before #806, `Sort::quickSort`, `Sort::mergeSort` and
+`Sort::insertionSort` sorted their argument in place and returned that same list, while the
+built-in `sort()` and `Arrays::bubbleSort` copied. Now all of them return a new list and leave
+the argument unchanged (Bug 544, #939). Code that called a `Sort` function only for its side effect, ignoring
+the result, must now use the returned list. Calls through the built-in method table that name
+a method which does not exist (for example `xs.unique()`) are now reported as
+"List has no method \`unique\`" (Bug 543, #938) instead of an internal `Array_unique` name with an
+import hint.
+
 ### Migration: absence
 
 ```tinox

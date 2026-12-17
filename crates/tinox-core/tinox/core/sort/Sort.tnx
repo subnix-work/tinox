@@ -4,13 +4,18 @@ namespace tinox.core.sort
 {
     class Sort
     {
+        /**
+         * Returns a new list with the values in ascending order. The argument is
+         * not modified, and the result never aliases it (#806).
+         */
         fn quickSort(arr: List<Int64>) -> List<Int64>
         {
-            if (arr.len() <= 1)
+            const copy: List<Int64> = arr.slice(0, arr.len())
+            if (copy.len() <= 1)
             {
-                return arr
+                return copy
             }
-            return Sort::quickSortHelper(arr, 0, arr.len() - 1)
+            return Sort::quickSortHelper(copy, 0, copy.len() - 1)
         }
 
         fn quickSortHelper(arr: List<Int64>, low: Int64, high: Int64) -> List<Int64>
@@ -47,13 +52,13 @@ namespace tinox.core.sort
             return i + 1
         }
 
+        /**
+         * Returns a new list with the values in ascending order. The
+         * argument is not modified, and the result never aliases it (#806).
+         */
         fn mergeSort(arr: List<Int64>) -> List<Int64>
         {
-            if (arr.len() <= 1)
-            {
-                return arr
-            }
-            return Sort::mergeSortHelper(arr)
+            return Sort::mergeSortHelper(arr.slice(0, arr.len()))
         }
 
         fn mergeSortHelper(arr: List<Int64>) -> List<Int64>
@@ -103,9 +108,13 @@ namespace tinox.core.sort
             return result
         }
 
+        /**
+         * Returns a new list with the values in ascending order. The
+         * argument is not modified, and the result never aliases it (#806).
+         */
         fn insertionSort(arr: List<Int64>) -> List<Int64>
         {
-            var result: List<Int64> = arr
+            var result: List<Int64> = arr.slice(0, arr.len())
             var i: Int64 = 1
             while i < result.len()
             {

@@ -69,9 +69,47 @@ pub fn metadata(path: Option<&Path>) -> Result<Value, String> {
         "builtin_signature_scope": "Type-checker signatures; erased types and runtime variadic calls are not full source API contracts.",
         "annotation_scope": "Validator targets and argument counts; acceptance alone does not guarantee runtime support. Descriptions may impose additional argument constraints.",
         "builtins": tinox_typecheck::TypeChecker::new().reference_signatures(),
+        "collection_contracts_scope": "Observable mutation contract of built-in List/Map operations (#806), verified by crates/tinox/tests/collection_contracts.rs in Debug and Release.",
+        "collection_contracts": collection_contracts(),
         "annotations": annotations,
         "sources": sources,
     }))
+}
+
+// Keys match "builtins". "independent" results share nothing with the receiver at the top
+// level; their element values are copied shallowly, so nested containers stay shared.
+fn collection_contracts() -> Value {
+    const SHALLOW: &str = "returns a new, independent list; the receiver is unchanged; shallow copy (nested lists, maps and objects are shared)";
+    const READ: &str = "read-only: neither the receiver nor its elements change";
+    let mut contracts = serde_json::Map::new();
+    let entries: &[(&str, &str)] = &[
+        ("sort", "returns a new, independent list in ascending order; the receiver is unchanged; shallow copy"),
+        ("reverse", "returns a new, independent list in reverse order; the receiver is unchanged; shallow copy"),
+        ("slice", SHALLOW),
+        ("filter", SHALLOW),
+        ("map", "returns a new, independent list of the function's results; the receiver is unchanged"),
+        ("push", "mutates the receiver in place (appends)"),
+        ("pop", "mutates the receiver in place (removes the last element)"),
+        ("insert", "mutates the receiver in place"),
+        ("removeAt", "mutates the receiver in place"),
+        ("first", READ), ("last", READ), ("len", READ), ("contains", READ), ("indexOf", READ),
+        ("join", READ), ("reduce", READ), ("forEach", "the receiver is unchanged; the function may mutate shared elements"),
+    ];
+    for prefix in ["List_", "Array_"] {
+        for (method, contract) in entries {
+            // `join` has only the Array_ signature; collection_contracts.rs checks every key exists.
+            if prefix == "List_" && *method == "join" { continue; }
+            contracts.insert(format!("{prefix}{method}"), json!(contract));
+        }
+    }
+    contracts.insert("Map_keys".into(), json!("returns a new, independent list of keys; the map is unchanged"));
+    contracts.insert("Map_values".into(), json!("returns a new, independent list; the map is unchanged; shallow copy (nested values are shared)"));
+    contracts.insert("Map_insert".into(), json!("mutates the map in place"));
+    contracts.insert("Map_remove".into(), json!("mutates the map in place"));
+    contracts.insert("Map_get".into(), json!("read-only; returns the stored value itself (a stored list or object is shared)"));
+    contracts.insert("Map_contains".into(), json!(READ));
+    contracts.insert("Map_len".into(), json!(READ));
+    Value::Object(contracts)
 }
 
 fn collect_sources(path: &Path, files: &mut Vec<String>) -> Result<(), String> {
