@@ -1,0 +1,18 @@
+import tinox.core.db
+import tinox.core.json
+
+// A stocked item (#825). `sku` is unique in the schema (migrations/changelog.yaml).
+@Entity
+@Table("items")
+@JsonSerializable
+class Item
+{
+    @Id @GeneratedValue
+    var id: Int64
+    @Column("sku")
+    var sku: String
+    @Column("name")
+    var name: String
+    @Column("stock")
+    var stock: Int64
+}

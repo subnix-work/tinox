@@ -1,0 +1,71 @@
+import tinox.core.db
+import Item
+import NewItem
+import NewItems
+
+// Transactional inventory operations (#825). Failures throw "NOT_FOUND ..." or "CONFLICT ...";
+// @Transactional rolls back everything the failing call wrote.
+@ApplicationComponent
+class Inventory
+{
+    fn list() -> List<Item>
+    {
+        return DB::of(Item).orderBy(i => i.id).list()
+    }
+
+    fn find(id: Int64) -> Item
+    {
+        if (DB::of(Item).filter(i => i.id == id).count() == 0)
+        {
+            throw "NOT_FOUND item " + id.toString()
+        }
+        return DB::of(Item).filter(i => i.id == id).first()
+    }
+
+    @Transactional
+    fn create(n: NewItem) -> Item
+    {
+        return this.insert(n)
+    }
+
+    // All items or none: a duplicate sku anywhere in the batch rolls back the earlier inserts.
+    @Transactional
+    fn createAll(batch: NewItems) -> Int64
+    {
+        for n in batch.items
+        {
+            this.insert(n)
+        }
+        return batch.items.len()
+    }
+
+    // The new stock is written first and checked afterwards, so a rejected change proves the rollback.
+    @Transactional
+    fn adjust(id: Int64, delta: Int64) -> Item
+    {
+        const item = this.find(id)
+        item.stock = item.stock + delta
+        DB::of(Item).save(item)
+        if (item.stock < 0)
+        {
+            throw "CONFLICT insufficient stock for " + item.sku
+        }
+        return item
+    }
+
+    @Transactional
+    fn remove(id: Int64) -> Nothing
+    {
+        DB::of(Item).delete(this.find(id))
+    }
+
+    private fn insert(n: NewItem) -> Item
+    {
+        if (DB::of(Item).filter(i => i.sku == n.sku).count() > 0)
+        {
+            throw "CONFLICT sku " + n.sku + " exists"
+        }
+        DB::of(Item).save(Item { id: 0, sku: n.sku, name: n.name, stock: n.stock })
+        return DB::of(Item).filter(i => i.sku == n.sku).first()
+    }
+}

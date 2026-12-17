@@ -1,0 +1,13 @@
+import tinox.core.json
+
+// Request body for creating an item; validated before the handler runs (400 otherwise).
+@JsonSerializable
+class NewItem
+{
+    @Length(1,40)
+    var sku: String
+    @Length(1,100)
+    var name: String
+    @Range(0,100000)
+    var stock: Int64
+}

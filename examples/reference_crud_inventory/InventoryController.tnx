@@ -1,0 +1,118 @@
+import tinox.core.http_server
+import tinox.core.rest.server
+import tinox.core.json
+import Item
+import NewItem
+import NewItems
+import StockChange
+import Inventory
+import ApiError
+
+// Authenticated CRUD API (#825). Every /api route needs a valid OIDC access token with the realm
+// role "api-user" (401 without a token, 403 without the role). Request bodies are validated before
+// the handler runs (400). Service failures map to 404/409; a 409 from a write means its
+// transaction was rolled back.
+@HttpRequestScoped
+class InventoryController
+{
+    @Inject var inventory: Inventory
+
+    @GET("/health")
+    fn health() -> String
+    {
+        return "ok"
+    }
+
+    @GET("/api/items")
+    @OIDCRolesAllowed(["api-user"])
+    fn list() -> List<Item>
+    {
+        return this.inventory.list()
+    }
+
+    @GET("/api/items/:id")
+    @OIDCRolesAllowed(["api-user"])
+    fn get(@HttpContext ctx: HttpContext, @PathParam id: Int64) -> HttpContext
+    {
+        try
+        {
+            ctx.response.status(200).json(Json::serialize(this.inventory.find(id)))
+        }
+        catch (e: String)
+        {
+            InventoryController::fail(ctx, e)
+        }
+        return ctx
+    }
+
+    @POST("/api/items")
+    @OIDCRolesAllowed(["api-user"])
+    fn create(@HttpContext ctx: HttpContext, @PostParam item: NewItem) -> HttpContext
+    {
+        try
+        {
+            ctx.response.status(201).json(Json::serialize(this.inventory.create(item)))
+        }
+        catch (e: String)
+        {
+            InventoryController::fail(ctx, e)
+        }
+        return ctx
+    }
+
+    @POST("/api/items/batch")
+    @OIDCRolesAllowed(["api-user"])
+    fn createAll(@HttpContext ctx: HttpContext, @PostParam batch: NewItems) -> HttpContext
+    {
+        try
+        {
+            const created = this.inventory.createAll(batch)
+            ctx.response.status(201).json("{\"created\":" + created.toString() + "}")
+        }
+        catch (e: String)
+        {
+            InventoryController::fail(ctx, e)
+        }
+        return ctx
+    }
+
+    @PUT("/api/items/:id/stock")
+    @OIDCRolesAllowed(["api-user"])
+    fn adjust(@HttpContext ctx: HttpContext, @PathParam id: Int64, @PostParam change: StockChange) -> HttpContext
+    {
+        try
+        {
+            ctx.response.status(200).json(Json::serialize(this.inventory.adjust(id, change.delta)))
+        }
+        catch (e: String)
+        {
+            InventoryController::fail(ctx, e)
+        }
+        return ctx
+    }
+
+    @DELETE("/api/items/:id")
+    @OIDCRolesAllowed(["api-user"])
+    fn remove(@HttpContext ctx: HttpContext, @PathParam id: Int64) -> HttpContext
+    {
+        try
+        {
+            this.inventory.remove(id)
+            ctx.response.status(204)
+        }
+        catch (e: String)
+        {
+            InventoryController::fail(ctx, e)
+        }
+        return ctx
+    }
+
+    // "NOT_FOUND ..." -> 404, "CONFLICT ..." -> 409, anything else is a real error -> 500.
+    fnc fail(ctx: HttpContext, e: String) -> Nothing
+    {
+        var status: Int64 = 500
+        if (e.startsWith("NOT_FOUND ")) { status = 404 }
+        if (e.startsWith("CONFLICT ")) { status = 409 }
+        ctx.response.status(status).json(Json::serialize(ApiError { error: e }))
+    }
+}

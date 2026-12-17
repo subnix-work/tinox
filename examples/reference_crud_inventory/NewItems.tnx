@@ -1,0 +1,10 @@
+import tinox.core.json
+import NewItem
+
+// Request body for an all-or-nothing batch create.
+@JsonSerializable
+class NewItems
+{
+    @Length(1,50)
+    var items: List<NewItem>
+}
