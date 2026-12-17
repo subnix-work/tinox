@@ -14993,6 +14993,16 @@ static void json_stringify_value(TinoxJsonValue* v, char** out, size_t* len, siz
 // Shortest decimal form that parses back to exactly the same double (Bug 527). "%g" alone keeps
 // only six significant digits, so 48059.14 used to become 48059.1.
 static int json_format_double(char* buf, size_t size, double val) {
+    if (!isfinite(val)) {
+        // JSON has no NaN/Infinity (RFC 8259 section 6). Fail the serialization instead of writing an
+        // invalid `nan`/`inf` token (Bug 528); `null` keeps the partial output well-formed until the
+        // generated caller sees the pending error and throws.
+        if (!__tinox_err)
+            __tinox_err = (int64_t)(intptr_t)(isnan(val)
+                ? "Json: cannot serialize NaN, JSON has no representation for it"
+                : "Json: cannot serialize Infinity, JSON has no representation for it");
+        return snprintf(buf, size, "null");
+    }
     int n = 0;
     for (int precision = 15; precision <= 17; precision++) {
         n = snprintf(buf, size, "%.*g", precision, val);
