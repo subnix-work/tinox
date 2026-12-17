@@ -37,6 +37,15 @@ pub struct DiComponentInfo {
     pub inject_fields: Vec<DiInjectField>,
 }
 
+/// See [`CodeGen::production_facts`].
+#[derive(Debug, Clone, Default)]
+pub struct ProductionFacts {
+    pub endpoints: Vec<(String, String)>,
+    /// `(key, required)`.
+    pub config_keys: Vec<(String, bool)>,
+    pub required_env: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfigFieldInfo {
     pub class_name: String,
@@ -2137,6 +2146,7 @@ impl CodeGen {
         writeln!(&mut self.ir, "declare i64 @httpConnWriteBytes(i64, i64*)").unwrap();
         writeln!(&mut self.ir, "declare void @httpConnClose(i64)").unwrap();
         writeln!(&mut self.ir, "declare void @tinox_config_validate(i8*)").unwrap();
+        writeln!(&mut self.ir, "declare void @tinox_require_env(i8*, i8*)").unwrap();
         writeln!(&mut self.ir, "declare i64 @resilienceNow()").unwrap();
         writeln!(&mut self.ir, "declare i64 @resilienceAllow(i8*, i64, i64, i64, i8*)").unwrap();
         writeln!(&mut self.ir, "declare void @resilienceRecord(i8*, i64, i64, i8*, i64, i8*)").unwrap();
@@ -5937,6 +5947,14 @@ tr_done_{idx}:"#).unwrap();
             let table_ptr = self.emit_lambda_string_literal(&table);
             writeln!(&mut self.lambda_ir, "  call void @tinox_config_validate(i8* {table_ptr})").unwrap();
         }
+        // @OIDCRolesAllowed reads OIDC_ISSUER/OIDC_JWKS_URI/OIDC_AUDIENCE per request; without them
+        // the guard exits on the first protected request, after the service already looked ready.
+        // Refuse to start instead (#815).
+        if self.route_entries.iter().any(|r| !r.oidc_roles.is_empty()) {
+            let names = self.emit_lambda_string_literal("OIDC_ISSUER\nOIDC_JWKS_URI\nOIDC_AUDIENCE\n");
+            let who = self.emit_lambda_string_literal("@OIDCRolesAllowed");
+            writeln!(&mut self.lambda_ir, "  call void @tinox_require_env(i8* {names}, i8* {who})").unwrap();
+        }
         self.emit_service_bootstrap_start(handles.len());
 
         // t0: captured before anything else runs, so the elapsed time
@@ -6741,6 +6759,21 @@ tr_done_{idx}:"#).unwrap();
     /// Emit `DILocalVariable`s for parameters and locals (`--debug` builds).
     pub fn set_debug_variables(&mut self, on: bool) {
         self.debug_variables = on;
+    }
+
+    /// Build-time facts for the production configuration summary (#815): the auto-run endpoints,
+    /// every `@Config` key with whether it is required, and the environment variables a route
+    /// guard needs. Names only; values are never known here.
+    pub fn production_facts(&self) -> ProductionFacts {
+        let mut required_env = Vec::new();
+        if self.route_entries.iter().any(|r| !r.oidc_roles.is_empty()) {
+            required_env.extend(["OIDC_ISSUER", "OIDC_JWKS_URI", "OIDC_AUDIENCE"].map(String::from));
+        }
+        ProductionFacts {
+            endpoints: self.startup_endpoints.clone(),
+            config_keys: self.config_fields.iter().map(|f| (f.config_key.clone(), !f.has_default)).collect(),
+            required_env,
+        }
     }
 
     pub fn into_ir(self) -> String {
