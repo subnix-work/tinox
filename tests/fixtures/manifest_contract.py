@@ -33,9 +33,13 @@ class ManifestContract(unittest.TestCase):
         entry.write_text(SOURCE)
 
     def invoke(self, *args):
+        env = dict(os.environ, TINOX_HOME=str(self.root / "home"))
+        if args[0] == "docker":
+            # Invalid settings must fail before Docker discovery or image creation.
+            env["PATH"] = str(self.root / "no-docker")
         return subprocess.run(
             [TINOX, *args], cwd=self.root, timeout=30, text=True,
-            env=dict(os.environ, TINOX_HOME=str(self.root / "home")),
+            env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
@@ -89,6 +93,23 @@ tags = ['#', 'a=b']
                     self.assertEqual("throw of plain text" in out, check and setting in ("error", "warn", True), out)
                     self.assertEqual("warning:" in out, check and setting in ("warn", True), out)
 
+    def test_invalid_build_settings(self):
+        for setting, key in [
+            ("docker.ports = [8080, 0]", "ports"),
+            ("docker.uid = 'root'", "uid"),
+            ("docker.ports = [80]\ndocker.ports = [81]", "ports"),
+            ("native.sources = 'file.c'", "sources"),
+            ("native.test.libs = [1]", "libs"),
+        ]:
+            self.write(PIN, None)
+            self.manifest.write_text(setting + "\n" + self.manifest.read_text())
+            for args in [("check",), ("build",), ("docker", "--source-build")]:
+                with self.subTest(setting=setting, args=args):
+                    result = self.invoke(*args)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("tinox.toml", result.stdout)
+                    self.assertIn(key, result.stdout)
+
     def test_add_preserves_unrelated_tables(self):
         self.write(PIN, "'error' # enforce")
         local = self.root / "local"
@@ -100,18 +121,34 @@ tags = ['#', 'a=b']
         )
         with self.manifest.open("a") as f:
             f.write("""
+[docker] # image settings
+ports = [8080] # expose
+[native]
+libs = [] # no dependencies
+[[repositories]] # registry
+id = 'internal'
+url = 'https://example.invalid' # unchanged
 [[overrides]]
 group = 'tinox.core'
 artifactId = 'localdemo'
 path = 'local'
+[[dependencies]] # keep this header
+group = 'tinox.core'
+artifactId = 'localdemo' # coordinate
+version = '0.9.0' # pin the release
 """)
         before = tomllib.loads(self.manifest.read_text())
+        before.pop("dependencies")
         for _ in range(2):
             result = self.invoke("add", "tinox.core", "localdemo", "1.0.0", "http://127.0.0.1:1/unreachable")
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn("local override", result.stdout)
             after = tomllib.loads(self.manifest.read_text())
-            self.assertEqual([d["artifactId"] for d in after.pop("dependencies")], ["localdemo"])
+            deps = after.pop("dependencies")
+            self.assertEqual([(d["artifactId"], d["version"]) for d in deps], [("localdemo", "1.0.0")])
+            for marker in ["# image settings", "# expose", "# no dependencies", "# registry",
+                           "# unchanged", "# keep this header", "# coordinate", "# pin the release"]:
+                self.assertEqual(self.manifest.read_text().count(marker), 1, marker)
             self.assertEqual(after, before)
 
 

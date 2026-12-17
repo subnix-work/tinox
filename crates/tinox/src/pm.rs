@@ -3,6 +3,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod build_settings;
+pub use build_settings::{DockerConfig, NativeSettings};
 mod service_config;
 pub use service_config::{DbConfig, DevConfig, Metrics, Startup};
 use serde::{Deserialize, Serialize};
@@ -155,6 +157,8 @@ pub struct TinoxManifest {
     pub metrics: Metrics,
     pub startup: Startup,
     pub dev: DevConfig,
+    pub docker: Option<DockerConfig>,
+    pub native: Option<NativeSettings>,
     pub dependencies: Vec<Dependency>,
     pub repositories: Vec<Repository>,
     pub overrides: Vec<LocalOverride>,
@@ -475,9 +479,22 @@ pub fn parse_manifest(content: &str) -> Result<TinoxManifest, String> {
         .map_err(|e| manifest_error(content, e))?;
     // Empty optional strings historically mean "unspecified".
     if let Some(pkg) = &mut manifest.package {
+        // The package name doubles as the implicit output filename.
+        if !pkg.name.is_empty() {
+            sanitize_path_component(&pkg.name, "package.name")
+                .map_err(|_| "invalid tinox.toml: package.name must be a single filename".to_string())?;
+        }
         pkg.compiler = pkg.compiler.take().filter(|s| !s.is_empty());
         pkg.group = pkg.group.take().filter(|s| !s.is_empty());
         pkg.entry = pkg.entry.take().filter(|s| !s.is_empty());
+    }
+    if let Some(docker) = &mut manifest.docker {
+        for tag in [&mut docker.image, &mut docker.builder, &mut docker.base] {
+            *tag = tag.take().filter(|s| !s.is_empty());
+        }
+    }
+    if manifest.native.as_ref().and_then(|n| n.test.as_ref()).is_some_and(|t| t.test.is_some()) {
+        return Err("invalid tinox.toml: unexpected table native.test.test".into());
     }
     manifest.dev.devui_image = manifest.dev.devui_image.take().filter(|s| !s.is_empty());
     for dep in &mut manifest.dependencies {
@@ -510,15 +527,42 @@ pub fn read_root_manifest(root: &Path) -> Result<TinoxManifest, String> {
     Ok(manifest)
 }
 
-fn write_tables<T: Serialize>(doc: &mut toml_edit::DocumentMut, key: &str, values: &[T]) -> Result<(), String> {
+// Keep comments, quoting and extension keys on existing table rows. Adding
+// a dependency may change its index, so match by coordinate instead of index.
+fn write_tables<T: Serialize>(doc: &mut toml_edit::DocumentMut, key: &str, values: &[T], identity: &[&str]) -> Result<(), String> {
     if values.is_empty() {
         doc.remove(key);
         return Ok(());
     }
+    let mut existing = doc.remove(key).and_then(|item| item.into_array_of_tables().ok()).unwrap_or_default();
     let mut tables = toml_edit::ArrayOfTables::new();
     for value in values {
-        let row = toml_edit::ser::to_document(value).map_err(|e| format!("cannot write {key}: {e}"))?;
-        tables.push(row.into_table());
+        let row = toml_edit::ser::to_document(value).map_err(|e| format!("cannot write {key}: {e}"))?.into_table();
+        let found = existing.iter().position(|old| identity.iter().all(|field| {
+            old.get(field).and_then(toml_edit::Item::as_str) == row.get(field).and_then(toml_edit::Item::as_str)
+        }));
+        let Some(index) = found else {
+            tables.push(row);
+            continue;
+        };
+        let mut old = existing.remove(index);
+        if key == "dependencies" {
+            for field in ["url", "repository", "sha256"] {
+                if !row.contains_key(field) { old.remove(field); }
+            }
+        }
+        for (field, mut item) in row {
+            if let Some(previous) = old.get_mut(&field).and_then(toml_edit::Item::as_value_mut) {
+                if previous.as_str() == item.as_str() { continue; }
+                if let Some(next) = item.as_value_mut() {
+                    *next.decor_mut() = previous.decor().clone();
+                    *previous = next.clone();
+                    continue;
+                }
+            }
+            old.insert(&field, item);
+        }
+        tables.push(old);
     }
     doc[key] = toml_edit::Item::ArrayOfTables(tables);
     Ok(())
@@ -551,8 +595,8 @@ pub fn write_manifest(root: &Path, manifest: &TinoxManifest) -> Result<(), Strin
             }
         }
     }
-    write_tables(&mut doc, "repositories", &manifest.repositories)?;
-    write_tables(&mut doc, "dependencies", &manifest.dependencies)?;
+    write_tables(&mut doc, "repositories", &manifest.repositories, &["id"])?;
+    write_tables(&mut doc, "dependencies", &manifest.dependencies, &["group", "artifactId"])?;
     fs::write(&path, doc.to_string()).map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 

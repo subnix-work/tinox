@@ -21,7 +21,7 @@ mod semicolon_migration;
 mod db_new;
 use dockerfile::{generate_dockerfile, DEFAULT_CONTAINER_UID};
 mod pm;
-use pm::{DbConfig, DevConfig};
+use pm::{DbConfig, DevConfig, DockerConfig};
 mod reference;
 
 mod runtime_cache;
@@ -421,9 +421,12 @@ fn build(args: &[String]) {
         },
     };
     let output_name = parse_output_flag(args).unwrap_or_else(|| {
-        read_project_name().unwrap_or_else(|| {
-            Path::new(&input_file).file_stem().unwrap_or_default().to_string_lossy().into_owned()
-        })
+        // The build below reports manifest errors. Keep the output in the
+        // caller's directory even when the input belongs to another project.
+        ProjectInputs::for_source(&input_file).ok().and_then(|p| p.manifest.package)
+            .map(|pkg| pkg.name).filter(|name| !name.is_empty()).unwrap_or_else(|| {
+                Path::new(&input_file).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            })
     });
 
     match compile_file(&input_file, &output_name, opt) {
@@ -625,127 +628,10 @@ fn test_migration_payload(cfg: Option<&DbConfig>) -> Result<Option<String>, Stri
     Ok(Some(migrate::serialize_payload(&sets)))
 }
 
-/// Read `name` from the nearest `tinox.toml`, if present.
+/// Used for project output names, documentation and debugger launch paths.
 fn read_project_name() -> Option<String> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            for line in content.lines() {
-                let line = line.trim();
-                if let Some(rest) = line.strip_prefix("name") {
-                    let rest = rest.trim();
-                    if let Some(rest) = rest.strip_prefix('=') {
-                        let name = rest.trim().trim_matches('"').to_string();
-                        if !name.is_empty() {
-                            return Some(name);
-                        }
-                    }
-                }
-            }
-            return None;
-        }
-        if !dir.pop() { break; }
-    }
-    None
-}
-
-/// Container ports the compiled program listens on, plus optional image
-/// naming/base overrides -- purely build-time metadata for `tinox docker`.
-/// Setting `ports` here doesn't change runtime behavior (the program still
-/// binds them itself, e.g. via `HttpServer::new(port)`); it only controls
-/// what the generated Dockerfile `EXPOSE`s.
-#[derive(Default)]
-struct DockerConfig {
-    ports: Vec<u16>,
-    image: Option<String>,
-    base: Option<String>,
-    extra_packages: Vec<String>,
-    /// Builder image for `--source-build` (default: the pinned
-    /// `dockerfile::default_builder_image()` for this compiler version).
-    builder: Option<String>,
-    /// UID the container process runs as (default `DEFAULT_CONTAINER_UID`;
-    /// `0` is an explicit opt-in to running as root).
-    uid: Option<u32>,
-    /// Extra project-relative paths copied into the `--source-build` context
-    /// on top of the allowlist (tinox.toml, tinox.lock, src/, ...).
-    include: Vec<String>,
-}
-
-/// Parse a TOML-ish inline array (`[8080, 9090]` or `["a", "b"]`) into its
-/// raw comma-separated elements, with surrounding whitespace and quotes
-/// stripped. Not a general TOML parser -- matches the hand-rolled,
-/// single-line-value style the rest of this file's tinox.toml readers use.
-fn parse_toml_array(rest: &str) -> Vec<String> {
-    let rest = rest.trim();
-    let inner = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or("");
-    inner
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-/// Read the `[docker]` section from the nearest `tinox.toml`, if present.
-fn read_docker_config() -> Option<DockerConfig> {
-    docker_config_from(&std::env::current_dir().ok()?)
-}
-
-fn docker_config_from(start: &Path) -> Option<DockerConfig> {
-    let mut dir = start.to_path_buf();
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = build_cache::read_to_string(&toml_path).ok()?;
-            let mut in_docker = false;
-            let mut found = false;
-            let mut cfg = DockerConfig::default();
-            for line in content.lines() {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_docker = line == "[docker]";
-                    if in_docker { found = true; }
-                    continue;
-                }
-                if !in_docker { continue; }
-                if let Some(rest) = line.strip_prefix("ports") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    cfg.ports = parse_toml_array(rest).iter().filter_map(|s| s.parse::<u16>().ok()).collect();
-                } else if let Some(rest) = line.strip_prefix("extra_packages") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    cfg.extra_packages = parse_toml_array(rest);
-                } else if let Some(rest) = line.strip_prefix("include") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    cfg.include = parse_toml_array(rest);
-                } else if let Some(rest) = line.strip_prefix("uid") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    match rest.parse::<u32>() {
-                        Ok(u) => cfg.uid = Some(u),
-                        Err(_) => {
-                            eprintln!("error: [docker] uid must be a non-negative integer, got `{rest}`");
-                            std::process::exit(1);
-                        }
-                    }
-                } else if let Some(rest) = line.strip_prefix("builder") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    let v = rest.trim_matches('"').to_string();
-                    if !v.is_empty() { cfg.builder = Some(v); }
-                } else if let Some(rest) = line.strip_prefix("image") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    let v = rest.trim_matches('"').to_string();
-                    if !v.is_empty() { cfg.image = Some(v); }
-                } else if let Some(rest) = line.strip_prefix("base") {
-                    let rest = rest.trim().strip_prefix('=').map(|s| s.trim()).unwrap_or("");
-                    let v = rest.trim_matches('"').to_string();
-                    if !v.is_empty() { cfg.base = Some(v); }
-                }
-            }
-            return if found { Some(cfg) } else { None };
-        }
-        if !dir.pop() { break; }
-    }
-    None
+    let root = pm::find_project_root()?;
+    pm::read_manifest(&root).ok()?.package.map(|pkg| pkg.name).filter(|name| !name.is_empty())
 }
 
 /// Converts typecheck's per-route parameter bindings (@PathParam/
@@ -794,14 +680,14 @@ fn shell_quote(s: &str) -> String {
 /// pool just to answer "what database am I using".
 fn build_dev_config_summary_json(project: &ProjectInputs) -> String {
     let manifest = &project.manifest;
-    let docker = project.root.as_deref().and_then(docker_config_from);
+    let docker = manifest.docker.as_ref();
     let mut summary = serde_json::json!({
         "docker": {"enabled": docker.is_some()},
         "database": {"enabled": manifest.database.is_some()},
         "metrics": {"enabled": manifest.metrics.enabled},
         "startupBanner": manifest.startup.banner,
     });
-    if let Some(config) = docker { summary["docker"]["ports"] = config.ports.into(); }
+    if let Some(config) = docker { summary["docker"]["ports"] = serde_json::json!(config.ports); }
     if let Some(db) = &manifest.database { summary["database"]["driver"] = db.driver.as_str().into(); }
     if manifest.metrics.enabled { summary["metrics"]["path"] = manifest.metrics.path.as_str().into(); }
     summary.to_string()
@@ -861,7 +747,7 @@ fn compute_runtime_packages(boehm: bool, tls_enabled: bool, db_driver: Option<&s
 /// Reads the same env vars / tinox.toml `[database]` section
 /// `compile_ll_to_exe` reads to decide what to link, so the Docker image's
 /// installed packages track the actual binary instead of guessing.
-fn docker_runtime_packages(boehm: bool, extra: &[String]) -> Vec<String> {
+fn docker_runtime_packages(boehm: bool, extra: &[String], db: Option<&DbConfig>) -> Vec<String> {
     let tls_enabled = std::env::var("TINOX_TLS").map(|v| v != "0" && v != "false").unwrap_or(true);
     let http3_enabled = tls_enabled
         && std::env::var("TINOX_HTTP3").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
@@ -874,11 +760,7 @@ fn docker_runtime_packages(boehm: bool, extra: &[String]) -> Vec<String> {
              [docker] builder for HTTP/3, or the host build."
         );
     }
-    let db_driver = read_database_config().unwrap_or_else(|e| {
-        eprintln!("error: {e}");
-        std::process::exit(1)
-    });
-    compute_runtime_packages(boehm, tls_enabled, db_driver.as_ref().map(|d| d.driver.as_str()), extra)
+    compute_runtime_packages(boehm, tls_enabled, db.map(|d| d.driver.as_str()), extra)
 }
 
 fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -896,7 +778,7 @@ fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
 /// Dockerfile + `build-info.json` provenance. Returns `(Dockerfile path,
 /// build context dir)`. Hard-exits on any failure.
 fn stage_source_build(
-    cfg: &DockerConfig,
+    manifest: &pm::TinoxManifest,
     input_file: &str,
     binary_name: &str,
     base_image: &str,
@@ -920,10 +802,9 @@ fn stage_source_build(
 
     let tls = std::env::var("TINOX_TLS").map(|v| v != "0" && v != "false").unwrap_or(true);
     let http3 = tls && std::env::var("TINOX_HTTP3").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
-    let db_driver = read_database_config().unwrap_or_else(|e| {
-        eprintln!("error: {e}");
-        std::process::exit(1)
-    }).map(|d| d.driver);
+    let defaults = DockerConfig::default();
+    let cfg = manifest.docker.as_ref().unwrap_or(&defaults);
+    let db_driver = manifest.database.as_ref().map(|d| d.driver.as_str());
 
     let ctx_dir = build_dir.join("ctx");
     let files = dockerfile::stage_source_context(&root, &ctx_dir.join("project"), &entry_rel, &cfg.include)
@@ -936,8 +817,7 @@ fn stage_source_build(
         println!("  {f}");
     }
 
-    let toml_text = fs::read_to_string(root.join("tinox.toml")).unwrap_or_default();
-    let has_dependencies = toml_text.lines().any(|l| l.trim() == "[[dependencies]]");
+    let has_dependencies = !manifest.dependencies.is_empty();
     let locked = root.join("tinox.lock").is_file();
     if has_dependencies && !locked {
         eprintln!(
@@ -974,7 +854,7 @@ fn stage_source_build(
         images: &images,
         tls,
         http3,
-        db_driver: db_driver.as_deref(),
+        db_driver,
         locked,
         files: &files,
     });
@@ -1087,18 +967,6 @@ fn resolve_image_digest(image: &str) -> Option<String> {
 /// the build ends with an `ldd` check inside the freshly built image and
 /// hard-fails with the exact missing library if anything doesn't resolve.
 fn docker_build(args: &[String]) {
-    let docker_available = Command::new("docker")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !docker_available {
-        eprintln!("error: `docker` not found on PATH -- install Docker to use `tinox docker`");
-        std::process::exit(1);
-    }
-
     let debug = args.iter().any(|a| a == "--debug");
     let opt = if debug { OptLevel::Debug } else { OptLevel::Release };
     let tag_override = parse_flag_value(args, "--tag");
@@ -1112,12 +980,34 @@ fn docker_build(args: &[String]) {
         None => std::process::exit(1),
     };
 
-    let cfg = read_docker_config().unwrap_or_default();
+    let root = find_project_root().unwrap_or_else(|| {
+        eprintln!("error: no tinox.toml found");
+        std::process::exit(1)
+    });
+    let manifest = pm::read_root_manifest(&root).unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1)
+    });
+    let docker_available = Command::new("docker")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !docker_available {
+        eprintln!("error: `docker` not found on PATH -- install Docker to use `tinox docker`");
+        std::process::exit(1);
+    }
+
+    let defaults = DockerConfig::default();
+    let cfg = manifest.docker.as_ref().unwrap_or(&defaults);
     if cfg.ports.is_empty() {
         eprintln!("note: no [docker] ports configured in tinox.toml -- image will not EXPOSE any ports");
     }
 
-    let project_name = read_project_name().unwrap_or_else(|| "app".to_string());
+    let project_name = manifest.package.as_ref().map(|p| p.name.clone())
+        .filter(|s| !s.is_empty()).unwrap_or_else(|| "app".into());
     let binary_name = project_name.clone();
     // Docker image names must be lowercase; only lowercase the name we
     // derive ourselves -- an explicit `image =`/`--tag` is used verbatim.
@@ -1141,7 +1031,7 @@ fn docker_build(args: &[String]) {
         eprintln!("error: {err}");
         std::process::exit(1);
     }).links_boehm();
-    let packages = docker_runtime_packages(boehm, &cfg.extra_packages);
+    let packages = docker_runtime_packages(boehm, &cfg.extra_packages, manifest.database.as_ref());
     let build_dir = Path::new(".tinox").join("docker");
     if let Err(e) = fs::create_dir_all(&build_dir) {
         eprintln!("error: cannot create {}: {}", build_dir.display(), e);
@@ -1149,7 +1039,7 @@ fn docker_build(args: &[String]) {
     }
 
     let (dockerfile_path, context_dir) = if source_build {
-        stage_source_build(&cfg, &input_file, &binary_name, &base_image, &packages, uid, &build_dir)
+        stage_source_build(&manifest, &input_file, &binary_name, &base_image, &packages, uid, &build_dir)
     } else {
         println!("Compiling {binary_name} ({opt:?})...");
         if let Err(e) = compile_file(&input_file, &binary_name, opt) {
@@ -1537,7 +1427,8 @@ fn repl_compile_and_run(src: &str, turn: usize) -> Result<String, String> {
     // Same toolchain path as `tinox build`, so the REPL links whichever collector the
     // build would (Tinox GC by default) and shares the runtime flags and cache.
     let exe = format!("{}.out", tmp_base);
-    if let Err(failure) = compile_ll_to_exe(&ir_path, &exe, OptLevel::Debug, read_database_config()?.as_ref()) {
+    let project = ProjectInputs::load(&std::env::current_dir().map_err(|e| e.to_string())?)?;
+    if let Err(failure) = compile_ll_to_exe(&ir_path, &exe, OptLevel::Debug, &project, false) {
         let _ = fs::remove_file(&ir_path);
         return Err(format!("{failure}").lines().take(3).collect::<Vec<_>>().join("; "));
     }
@@ -2031,8 +1922,6 @@ fn print_error(file: &str, lines: &[&str], span: tinox_common::Span, message: &s
 }
 
 fn run_tests(args: &[String]) {
-    // `[native.test]` in tinox.toml overrides `[native]` for the test programs (issue #506)
-    native::set_test_mode(true);
     let watch_mode = args.iter().any(|a| a == "--watch" || a == "-w");
     let filtered_args: Vec<String> = args.iter()
         .filter(|a| *a != "--watch" && *a != "-w")
@@ -3293,7 +3182,7 @@ fn compile_test_exe(source: &str, tests: &[tinox_typecheck::annotations::TestInf
         })
         .collect();
     cg.set_entity_entries(entity_entries_test);
-    let db_cfg_test = inputs.manifest.database;
+    let db_cfg_test = &inputs.manifest.database;
     cg.set_db_url(db_cfg_test.as_ref().map(|c| c.url.clone()));
     cg.set_db_pool_size(db_cfg_test.as_ref().map(|c| c.pool as i64).unwrap_or(5));
     cg.set_migration_payload(test_migration_payload(db_cfg_test.as_ref()).map_err(|e| format!("changelog: {e}"))?);
@@ -3318,7 +3207,7 @@ fn compile_test_exe(source: &str, tests: &[tinox_typecheck::annotations::TestInf
     let ir = cg.into_ir();
     let ir_path = format!("{exe}.ll");
     fs::write(&ir_path, ir).map_err(|e| format!("write IR: {e}"))?;
-    Ok(compile_ll_to_exe(&ir_path, exe, OptLevel::Debug, db_cfg_test.as_ref())?)
+    Ok(compile_ll_to_exe(&ir_path, exe, OptLevel::Debug, &inputs, true)?)
 }
 
 /// Returns the Tinox standard library directory.
@@ -5175,7 +5064,7 @@ fn validate_program_annotations(ast: &tinox_parser::SourceFile, ann_result: &tin
 }
 
 /// Shared in-memory lowering. Inspection stops here before native tools or artifacts.
-fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<(CodeGen, Option<String>), Failure> {
+fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<(CodeGen, ProjectInputs), Failure> {
     let PreparedProgram { ast, checked, inputs } = prepare_program(input_path)?;
     let manifest = &inputs.manifest;
     let loaded_modules = manifest.dependencies.iter()
@@ -5493,7 +5382,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<(
         .check_undefined_callees()
         .map_err(|e| Failure::errors(e.errors, "codegen", Some(input_path)))?;
 
-    Ok((codegen, inputs.manifest.database.map(|db| db.driver)))
+    Ok((codegen, inputs))
 }
 
 fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<PathBuf, Failure> {
@@ -5503,9 +5392,9 @@ fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<Pa
     // Fail on an unsupported/non-native target before any work is done (#310).
     tinox_codegen::target::Target::resolve()
         .map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
-    let (codegen, driver) = generate_program(input_path, opt, true)?;
+    let (codegen, project) = generate_program(input_path, opt, true)?;
     let ir = codegen.into_ir();
-    let options = runtime_options(driver.as_deref()).map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
+    let options = runtime_options(&project, false).map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
     let inputs = input_guard.snapshot();
     let flags: Vec<_> = options.flags.iter().map(String::as_str).collect();
     let link_flags: Vec<_> = options.link_flags.iter().map(String::as_str).collect();
@@ -5614,13 +5503,13 @@ struct RuntimeOptions {
     link_flags: Vec<String>,
 }
 
-fn runtime_options(driver: Option<&str>) -> Result<RuntimeOptions, String> {
+fn runtime_options(project: &ProjectInputs, test_mode: bool) -> Result<RuntimeOptions, String> {
     // Reject unknown/non-native targets before any artifact is produced (#310).
     let target = tinox_codegen::target::Target::resolve()?;
     let runtime_src = runtime_c_path_result()?;
     let runtime_src = runtime_src.to_string_lossy().into_owned();
 
-    let db_driver = driver.unwrap_or("");
+    let db_driver = project.manifest.database.as_ref().map(|db| db.driver.as_str()).unwrap_or("");
 
     // Extra C flags from the environment, e.g. for sanitizer runs:
     // TINOX_CFLAGS="-fsanitize=address -g -DTINOX_NO_GC" (see make asan)
@@ -5714,7 +5603,9 @@ fn runtime_options(driver: Option<&str>) -> Result<RuntimeOptions, String> {
     // `[native]` in tinox.toml (issue #485): user-supplied libraries,
     // objects and extra C/C++ sources. Linked after Tinox's own libraries
     // and before the TINOX_CFLAGS escape hatch.
-    let native_flags: Vec<String> = match native::read_native_config()? {
+    let native = project.root.as_deref().zip(project.manifest.native.as_ref())
+        .and_then(|(root, settings)| native::resolve(settings, root, test_mode));
+    let native_flags: Vec<String> = match native {
         Some(cfg) => cfg.link_flags(runtime_c_path().as_deref().and_then(Path::parent))?,
         None => Vec::new(),
     };
@@ -5728,8 +5619,8 @@ fn runtime_options(driver: Option<&str>) -> Result<RuntimeOptions, String> {
     })
 }
 
-fn compile_ll_to_exe(ir_path: &str, output_name: &str, opt: OptLevel, database: Option<&DbConfig>) -> Result<(), Failure> {
-    compile_ll_to_exe_configured(ir_path, output_name, opt, &runtime_options(database.map(|db| db.driver.as_str()))?, None)
+fn compile_ll_to_exe(ir_path: &str, output_name: &str, opt: OptLevel, project: &ProjectInputs, test_mode: bool) -> Result<(), Failure> {
+    compile_ll_to_exe_configured(ir_path, output_name, opt, &runtime_options(project, test_mode)?, None)
 }
 
 fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
@@ -6217,18 +6108,34 @@ mod docker_tests {
     use super::*;
 
     #[test]
-    fn parse_toml_array_ints() {
-        assert_eq!(parse_toml_array("[8080, 9090]"), vec!["8080", "9090"]);
+    fn docker_arrays_use_toml_semantics() {
+        let config = pm::parse_manifest(r#"
+            [docker] # build
+            ports = [
+                8080, 9090, # public
+            ]
+            extra_packages = ["libpq5", 'foo', ]
+            include = ['a,b', 'hash#name']
+            uid = 0
+        "#).unwrap().docker.unwrap();
+        assert_eq!(config.ports, [8080, 9090]);
+        assert_eq!(config.extra_packages, ["libpq5", "foo"]);
+        assert_eq!(config.include, ["a,b", "hash#name"]);
+        assert_eq!(config.uid, Some(0));
     }
 
     #[test]
-    fn parse_toml_array_strings_and_trailing_comma() {
-        assert_eq!(parse_toml_array("[\"libpq5\", \"foo\", ]"), vec!["libpq5", "foo"]);
+    fn docker_arrays_default_to_empty() {
+        let config = pm::parse_manifest("[docker]\nports = []").unwrap().docker.unwrap();
+        assert!(config.ports.is_empty() && config.extra_packages.is_empty() && config.include.is_empty());
     }
 
     #[test]
-    fn parse_toml_array_empty() {
-        assert_eq!(parse_toml_array("[]"), Vec::<String>::new());
+    fn docker_invalid_ports_are_hard_errors() {
+        for ports in ["[0]", "[65536]", "[-1]", "['8080']", "[8080, false]", "8080"] {
+            let err = pm::parse_manifest(&format!("[docker]\nports = {ports}")).unwrap_err();
+            assert!(err.contains("tinox.toml:2:") && err.contains("ports"), "{err}");
+        }
     }
 
     #[test]

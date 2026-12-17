@@ -106,7 +106,7 @@ fn missing_pkg_config_package_fails_clearly() {
 fn unknown_native_key_is_rejected() {
     let d = project("badkey", "lib = [\"x\"]");
     let err = build_and_run(&d).unwrap_err();
-    assert!(err.contains("unknown [native] key `lib`"), "{err}");
+    assert!(err.contains("native") && err.contains("unknown field `lib`") && err.contains("tinox.toml:"), "{err}");
 }
 
 // Issue #506: `[native.test]` replaces keys of `[native]` for `tinox test` only.
@@ -155,4 +155,24 @@ fn native_test_section_links_a_different_library_for_tests_only() {
     let text = format!("{}{}", String::from_utf8_lossy(&t.stdout), String::from_utf8_lossy(&t.stderr));
     assert!(t.status.success(), "{text}");
     assert!(text.contains("PASS  the test double is linked"), "{text}");
+}
+
+#[test]
+fn explicit_build_uses_the_source_manifest_for_output_and_native_files() {
+    let dir = project("explicit", "sources = ['nat.c'] # local\ncflags = ['-Iheaders']\n[native.test]\nsources = []");
+    std::fs::create_dir(dir.join("headers")).unwrap();
+    std::fs::write(dir.join("headers/value.h"), "#define OFFSET 1\n").unwrap();
+    std::fs::write(dir.join("nat.c"), "#include <stdint.h>\n#include <value.h>\nint64_t nat_add(int64_t a, int64_t b) { return a + b + OFFSET; }\n").unwrap();
+    let path = dir.join("tinox.toml");
+    let manifest = std::fs::read_to_string(&path).unwrap().replace("\"native_demo\"", "'native_demo' # output");
+    std::fs::write(&path, format!("[custom]\nname = 'unrelated'\n{manifest}")).unwrap();
+    let caller = dir.join("caller");
+    std::fs::create_dir(&caller).unwrap();
+    std::fs::write(caller.join("tinox.toml"), "[native]\nsources = ['missing.c']\n").unwrap();
+    let r = tinox().current_dir(&caller).args(["build", "../Main.tnx"]).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let out = Command::new(caller.join("native_demo")).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"43\n");
+    std::fs::remove_dir_all(dir).unwrap();
 }
