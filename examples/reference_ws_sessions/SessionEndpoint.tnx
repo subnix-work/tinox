@@ -1,0 +1,61 @@
+// Stateful WebSocket reference endpoint (#827). Text protocol, one command per message:
+//
+//   join <id>   -> "joined <id> <total>"   attach this connection to session <id> (resumes its total)
+//   add <n>     -> "total <id> <total>"    add n to the joined session
+//   get         -> "total <id> <total>"
+//   stats       -> "sessions=.. connected=.. idle=.. expired=.."
+//
+// Anything else, or add/get before join, answers "error <reason>". Closing the connection detaches
+// it; see SessionStore for reconnect, expiry and restart behavior.
+import tinox.core.websocket
+import SessionStore
+
+@ApplicationComponent
+@WebsocketEndpoint("/sessions", 8794)
+class SessionEndpoint
+{
+    @Inject var store: SessionStore
+
+    @OnMessage
+    fn onMessage(conn: Int64, msg: String) -> Nothing
+    {
+        Ws::sendText(conn, this.reply(conn, msg))
+    }
+
+    @OnClose
+    fn onClose(conn: Int64) -> Nothing
+    {
+        this.store.unbind(conn)
+    }
+
+    fn reply(conn: Int64, msg: String) -> String
+    {
+        if (msg.startsWith("join "))
+        {
+            const id = msg.substring(5, msg.len())
+            if (id == "")
+            {
+                return "error empty session id"
+            }
+            return "joined " + id + " " + this.store.bind(conn, id).toString()
+        }
+        if (msg == "stats")
+        {
+            return this.store.stats()
+        }
+        const id = this.store.sessionOf(conn)
+        if (msg == "get" || msg.startsWith("add "))
+        {
+            if (id == "")
+            {
+                return "error not joined"
+            }
+            if (msg == "get")
+            {
+                return "total " + id + " " + this.store.total(id).toString()
+            }
+            return "total " + id + " " + this.store.add(id, msg.substring(4, msg.len()).toInt()).toString()
+        }
+        return "error unknown command"
+    }
+}

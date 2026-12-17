@@ -1,0 +1,148 @@
+// Per-session state shared by every WebSocket connection (#827).
+//
+// A session is identified by the id the client sends in `join <id>`. Its total survives a
+// reconnect (any connection may join it again) until it has had no connection for longer than
+// ttlMs; then it expires and a later join starts again at 0. State is in memory only: a restart
+// of the service starts with no sessions, which is the declared restart behavior.
+//
+// One instance is shared by every connection thread, so every method is synchronized (#303).
+// The expiry window is SESSION_TTL_MS (default 30000).
+import tinox.core.env
+
+@ApplicationComponent
+@Synchronized
+class SessionStore
+{
+    private var totals: Map<String, Int64>
+    private var connections: Map<String, Int64>
+    private var idleSince: Map<String, Int64>
+    private var byConnection: Map<String, String>
+    private var ready: Bool = false
+    private var ttlMs: Int64 = 0
+    private var expired: Int64 = 0
+
+    // Field defaults must be literals, so the maps and the configured TTL are set up on first use.
+    private fn ensure() -> Nothing
+    {
+        if (this.ready)
+        {
+            return
+        }
+        this.totals = Map::new()
+        this.connections = Map::new()
+        this.idleSince = Map::new()
+        this.byConnection = Map::new()
+        const configured = Env::getVar("SESSION_TTL_MS")
+        this.ttlMs = configured == "" ? 30000 : configured.toInt()
+        this.ready = true
+    }
+
+    // Binds a connection to a session (leaving its previous one) and returns the session's total.
+    fn bind(connection: Int64, id: String) -> Int64
+    {
+        this.ensure()
+        const key = connection.toString()
+        if (this.byConnection.contains(key))
+        {
+            this.leave(this.byConnection.get(key))
+        }
+        this.byConnection[key] = id
+        return this.join(id)
+    }
+
+    // The session a connection joined, or "" when it has not joined one.
+    fn sessionOf(connection: Int64) -> String
+    {
+        this.ensure()
+        const key = connection.toString()
+        return this.byConnection.contains(key) ? this.byConnection.get(key) : ""
+    }
+
+    fn unbind(connection: Int64) -> Nothing
+    {
+        this.ensure()
+        const key = connection.toString()
+        if (this.byConnection.contains(key))
+        {
+            this.leave(this.byConnection.get(key))
+            this.byConnection.remove(key)
+        }
+    }
+
+    // Attaches a connection to a session and returns the session's current total.
+    private fn join(id: String) -> Int64
+    {
+        this.expire(now())
+        if (!this.totals.contains(id))
+        {
+            this.totals[id] = 0
+            this.connections[id] = 0
+        }
+        this.connections[id] = this.connections.get(id) + 1
+        this.idleSince.remove(id)
+        return this.totals.get(id)
+    }
+
+    fn add(id: String, amount: Int64) -> Int64
+    {
+        this.ensure()
+        const total = this.totals.get(id) + amount
+        this.totals[id] = total
+        return total
+    }
+
+    fn total(id: String) -> Int64
+    {
+        this.ensure()
+        return this.totals.get(id)
+    }
+
+    // Detaches a connection; a session without connections starts its expiry clock.
+    private fn leave(id: String) -> Nothing
+    {
+        if (!this.connections.contains(id))
+        {
+            return
+        }
+        const left = this.connections.get(id) - 1
+        this.connections[id] = left
+        if (left == 0)
+        {
+            this.idleSince[id] = now()
+        }
+    }
+
+    fn expire(at: Int64) -> Nothing
+    {
+        for id in this.idleSince.keys()
+        {
+            if (at - this.idleSince.get(id) > this.ttlMs)
+            {
+                this.totals.remove(id)
+                this.connections.remove(id)
+                this.idleSince.remove(id)
+                this.expired = this.expired + 1
+            }
+        }
+    }
+
+    // "sessions=<n> connected=<n> idle=<n> expired=<n>" after expiring idle sessions.
+    fn stats() -> String
+    {
+        this.ensure()
+        this.expire(now())
+        var connected: Int64 = 0
+        for id in this.connections.keys()
+        {
+            connected = connected + this.connections.get(id)
+        }
+        return "sessions=" + this.totals.len().toString() + " connected=" + connected.toString() +
+            " idle=" + this.idleSince.len().toString() + " expired=" + this.expired.toString()
+    }
+
+    @OnStop
+    fn stop() -> Nothing
+    {
+        println("stopped " + this.stats())
+    }
+}
