@@ -1,0 +1,50 @@
+# Worked example (#831): the audit baseline that motivated the 3.0 roadmap (#764), scored 6.1.
+# `python3 scripts/release_scorecard.py docs/releases/scorecards/example-audit-baseline.toml`
+rubric_version = 1
+assumptions = ["Example only: the evidence links point at the roadmap, not at a reviewed candidate."]
+
+[release]
+version = "example"
+commit = "example"
+
+[reviewer]
+name = "example"
+independence = "Example only; a real scorecard states the reviewer's relationship to the change authors."
+conflicts = []
+
+[areas.specification]
+score = 6
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.frontend]
+score = 7
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.llvm]
+score = 7
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.runtime]
+score = 6
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.concurrency]
+score = 5
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.libraries]
+score = 6
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.packages]
+score = 5
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.security]
+score = 5
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.performance]
+score = 7
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.qa]
+score = 8
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.tooling]
+score = 7
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
+[areas.architecture]
+score = 5
+evidence = ["https://github.com/subnix-work/tinox/issues/764"]
