@@ -69,7 +69,7 @@ namespace tinox.core.amqp091
             if (conn <= 0) {
                 return AmqpConnection091 { conn: -1, frameMax: 0, channelMax: 0, heartbeat: 0, errorMessage: "dial failed", heartbeatRunning: false, heartbeatHandle: -1, channelIds: [], channelInboxes: [], channelDeliveries: [], channelConfirms: [], channelContent: [], connectionInbox: channel, dispatcherRunning: false, dispatcherHandle: -1, nextChanId: 0 }
             }
-            return AmqpConnection091::finishHandshake(conn, vhost, user, pass)
+            return AmqpConnection091::handshakeOrClose(conn, vhost, user, pass)
         }
 
         /*
@@ -88,7 +88,7 @@ namespace tinox.core.amqp091
             if (conn <= 0) {
                 return AmqpConnection091 { conn: -1, frameMax: 0, channelMax: 0, heartbeat: 0, errorMessage: "dial failed (TLS)", heartbeatRunning: false, heartbeatHandle: -1, channelIds: [], channelInboxes: [], channelDeliveries: [], channelConfirms: [], channelContent: [], connectionInbox: channel, dispatcherRunning: false, dispatcherHandle: -1, nextChanId: 0 }
             }
-            return AmqpConnection091::finishHandshake(conn, vhost, user, pass)
+            return AmqpConnection091::handshakeOrClose(conn, vhost, user, pass)
         }
 
         /*
@@ -97,6 +97,19 @@ namespace tinox.core.amqp091
          * (§1.4.2.1). `conn` is an already-connected handle (plaintext OR
          * TLS — both are transparent over httpConn*).
          */
+        fn handshakeOrClose(conn: Int64, vhost: String, user: String, pass: String) -> AmqpConnection091
+        {
+            // #808: a task deadline or cancellation can stop a handshake read; the connection must
+            // not outlive it.
+            try {
+                const result = AmqpConnection091::finishHandshake(conn, vhost, user, pass)
+                return result
+            } catch (e: String) {
+                httpConnClose(conn)
+                throw e
+            }
+        }
+
         fn finishHandshake(conn: Int64, vhost: String, user: String, pass: String) -> AmqpConnection091
         {
             Amqp091::sendProtocolHeader(conn)

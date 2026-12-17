@@ -16274,7 +16274,10 @@ tr_done_{idx}:"#).unwrap();
         }
         collect(&source.decls, &mut fns);
 
-        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable", "httpConnAwaitReadable"]
+        // Client socket primitives raise the calling task's deadline/cancellation error (#808); they
+        // only ever set it when the task has a deadline or was cancelled.
+        let mut tf: HashSet<String> = ["sleep", "sleep_ms", "taskCheckCancellation", "taskSetDeadline", "taskWaitReadable", "httpConnAwaitReadable",
+            "socketConnect", "httpConnFromFdTls", "httpConnReadN", "httpConnReadRequest", "httpConnWriteBytes", "httpConnSendRaw"]
             .into_iter().map(String::from).collect();
         fn intrinsic_throwing_method_names(decls: &[tinox_parser::Decl], names: &mut HashSet<String>) {
             for decl in decls {

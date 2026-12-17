@@ -1,0 +1,197 @@
+import tinox.core.websocket
+import tinox.core.amqp091
+import tinox.core.amqp10
+import tinox.core.http
+import tinox.core.fs
+import tinox.core.env
+
+// #808: every client stage against a controlled delayed peer must stop at the task deadline, release
+// its socket, and leave the client usable for a subsequent exchange with an independent server.
+class Main
+{
+    fnc fds() -> Int64
+    {
+        return Fs::listDirectory("/proc/self/fd").len()
+    }
+
+    fnc port(name: String) -> Int64
+    {
+        return Env::getVar(name).toInt()
+    }
+
+    // Runs one stalled operation under a 150 ms deadline; returns "" when it stopped in time.
+    fnc stalled(label: String, kind: Int64, port: Int64) -> String
+    {
+        const start = now()
+        try
+        {
+            scope
+            {
+                taskSetDeadline(150)
+                if (kind == 0)
+                {
+                    WsClient::connect("127.0.0.1", port, "/")
+                }
+                if (kind == 1)
+                {
+                    const conn = WsClient::connect("127.0.0.1", port, "/")
+                    if (conn <= 0)
+                    {
+                        return label + ": upgrade failed"
+                    }
+                    defer WsClient::close(conn)
+                    var chunk = "x"
+                    var i = 0
+                    while (i < 16)
+                    {
+                        chunk = chunk + chunk
+                        i = i + 1
+                    }
+                    while (true)
+                    {
+                        WsClient::sendText(conn, chunk)
+                    }
+                }
+                if (kind == 2)
+                {
+                    AmqpConnection091::connect("127.0.0.1", port, "/", "tinox", "tinox")
+                }
+                if (kind == 3)
+                {
+                    Amqp10Connection::connect("127.0.0.1", port, "tinox", "tinox")
+                }
+            }
+        }
+        catch (e: String)
+        {
+            const ms = now() - start
+            if (e != "Task deadline exceeded")
+            {
+                return label + ": unexpected error " + e
+            }
+            if (ms > 1000)
+            {
+                return label + ": stopped after " + ms.toString() + " ms"
+            }
+            return ""
+        }
+        return label + ": completed instead of stalling"
+    }
+
+    fnc wsEcho(port: Int64) -> String
+    {
+        const conn = WsClient::connect("127.0.0.1", port, "/")
+        if (conn <= 0)
+        {
+            return "ws echo: connect failed"
+        }
+        defer WsClient::close(conn)
+        WsClient::sendText(conn, "ping 808")
+        const reply = WsClient::text(WsClient::readMessage(conn))
+        return if (reply == "ping 808") { "" } else { "ws echo: got " + reply }
+    }
+
+    fnc httpOk(port: Int64) -> String
+    {
+        var client: HttpClient = HttpClient::create()
+        client.timeouts(500, 500, 1000)
+        const r = client.get("http://127.0.0.1:" + port.toString() + "/")
+        return if (!r.failed() && r.statusCode() == 200 && r.body() == "ok") { "" } else { "http: " + r.error() }
+    }
+
+    fnc httpTimeout(port: Int64) -> String
+    {
+        var client: HttpClient = HttpClient::create()
+        client.timeouts(0, 0, 150)
+        const start = now()
+        const r = client.get("http://127.0.0.1:" + port.toString() + "/")
+        const ms = now() - start
+        return if (r.failed() && ms < 1000) { "" } else { "http timeout: failed=" + r.failed().toString() + " after " + ms.toString() + " ms" }
+    }
+
+    fnc broker091(port: Int64) -> String
+    {
+        const c = AmqpConnection091::connect("127.0.0.1", port, "/", "tinox", "tinox")
+        if (c.conn <= 0)
+        {
+            return "amqp091 broker: " + c.errorMessage
+        }
+        const ch = AmqpChannel091::open(c)
+        const declared = ch.declareQueue("deadline-808", true, false, false)
+        ch.publish("", "deadline-808", [56, 48, 56], "text/plain")
+        c.close()
+        return if (declared == "deadline-808") { "" } else { "amqp091 broker: declare failed: " + ch.errorMessage }
+    }
+
+    fnc broker10(port: Int64) -> String
+    {
+        const c = Amqp10Connection::connect("127.0.0.1", port, "tinox", "tinox")
+        if (c.conn <= 0)
+        {
+            return "amqp10 broker: " + c.errorMessage
+        }
+        c.close()
+        return ""
+    }
+
+    fnc round(broker: Int64) -> List<String>
+    {
+        const blackhole = Main::port("PORT_BLACKHOLE")
+        const silent = Main::port("PORT_SILENT")
+        var failures: List<String> = []
+        const checks = [
+            Main::stalled("ws connect", 0, blackhole),
+            Main::stalled("ws handshake", 0, silent),
+            Main::stalled("ws write", 1, Main::port("PORT_DEAF")),
+            Main::stalled("amqp091 connect", 2, blackhole),
+            Main::stalled("amqp091 handshake", 2, silent),
+            Main::stalled("amqp10 connect", 3, blackhole),
+            Main::stalled("amqp10 handshake", 3, silent),
+            Main::httpTimeout(silent),
+            Main::wsEcho(Main::port("PORT_ECHO")),
+            Main::httpOk(Main::port("PORT_HTTP")),
+        ]
+        for c in checks
+        {
+            if (c != "")
+            {
+                failures.push(c)
+            }
+        }
+        if (broker > 0)
+        {
+            const a = Main::broker091(broker)
+            const b = Main::broker10(broker)
+            if (a != "") { failures.push(a) }
+            if (b != "") { failures.push(b) }
+        }
+        return failures
+    }
+
+    fnc main() -> Int32
+    {
+        const rounds = Main::port("ROUNDS")
+        const broker = Main::port("BROKER_PORT")
+        // Warm up once so lazily created runtime descriptors are not counted as leaks.
+        Main::round(broker)
+        const baseline = Main::fds()
+        var i = 0
+        var bad = 0
+        while (i < rounds)
+        {
+            const failures = Main::round(broker)
+            for f in failures
+            {
+                println("round " + i.toString() + ": " + f)
+                bad = bad + 1
+            }
+            i = i + 1
+        }
+        // A WebSocket connect or handshake stopped by a deadline still leaks its socket in the published
+        // websocket package (Bug 540, #932); the test passes the exact known count so any other leak fails.
+        const known = rounds * Main::port("KNOWN_LEAKS_PER_ROUND")
+        const leaked = Main::fds() - baseline
+        println("rounds " + rounds.toString() + ", failures " + bad.toString() + ", leaked descriptors " + leaked.toString() + " (known " + known.toString() + ")")
+        return if (bad == 0 && leaked == known) { 0 } else { 1 }
+    }
+}
