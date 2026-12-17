@@ -12624,6 +12624,14 @@ tr_done_{idx}:"#).unwrap();
 
                 // Int/Float/Bool toString must be dispatched before str_methods conversion
                 // to avoid i64 integer values being misidentified as string pointers.
+                if method == "toString" && obj_ty == "float" {
+                    // Float32 (Bug 520): printed through the exact Float64 widening.
+                    let wide = self.temp();
+                    writeln!(&mut self.ir, "{} = fpext float {} to double", wide, obj_ptr).unwrap();
+                    let result = self.temp();
+                    writeln!(&mut self.ir, "{} = call i8* @tinox_float_to_string(double {})", result, wide).unwrap();
+                    return Ok((result, "i8*".to_string()));
+                }
                 if method == "toString" {
                     if matches!(obj_ty.as_str(), "i64" | "i32" | "i16" | "i8" | "double" | "i1") {
                         let result = self.temp();

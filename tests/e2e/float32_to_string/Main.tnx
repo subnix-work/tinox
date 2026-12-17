@@ -1,0 +1,24 @@
+// Bug 520 (#869): Float32.toString() prints the value through its exact Float64 widening.
+// expect: 1.5
+// expect: -2.5
+// expect: 0.25 0.25
+// expect: 0.75
+class Main
+{
+    fnc half(x: Float32) -> Float32
+    {
+        const two: Float32 = 2.0
+        return x / two
+    }
+
+    fnc main() -> Int32
+    {
+        const x: Float32 = 1.5
+        println(x.toString())
+        const values: List<Float32> = [-2.5, 0.25]
+        println(values[0].toString())
+        println(values[1].toString() + " " + (values[1] as Float64).toString())
+        println(Main::half(x).toString())
+        return 0
+    }
+}
