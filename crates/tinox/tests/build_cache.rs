@@ -427,3 +427,23 @@ fn non_executable_path_shadows_do_not_hide_actual_compiler_changes() {
     p.blocked(true);
     hit(&build());
 }
+
+#[test]
+fn repeated_builds_with_strings_and_lambda_captures_hit() {
+    // Bug 525: string constants and lambda captures were emitted in HashMap order, so every compiler process
+    // produced different IR and an unchanged project never hit the cache. Many strings and captures make an
+    // accidentally equal order across processes very unlikely.
+    let p = Project::new();
+    let strings: String = (0..24).map(|i| format!("        println(\"s{i}\")\n")).collect();
+    p.write("Main.tnx", &format!("class Main\n{{\n    fnc main() -> Int32\n    {{\n{strings}\
+        const a = 1\n        const b = 2\n        const c = 3\n        const d = 4\n        const e = 5\n        const f = 6\n\
+        const xs = [1, 2, 3, 4, 5, 6, 7, 8]\n\
+        const ys = xs.filter(x => x + a + b + c + d + e + f > 22)\n\
+        println(ys.len().toString())\n        return 0\n    }}\n}}\n"));
+    success(&p.build());
+    let count = p.count();
+    for _ in 0..3 {
+        hit(&p.build());
+    }
+    assert_eq!(count, p.count(), "an unchanged rebuild invoked the backend");
+}

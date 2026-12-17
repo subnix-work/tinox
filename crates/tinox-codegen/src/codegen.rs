@@ -2848,7 +2848,10 @@ impl CodeGen {
         self.emit_entity_code();
         self.emit_global_initializers();
 
-        for (name, s) in &self.strings {
+        // Sorted: HashMap order differs between processes, and the IR is the build cache key (Bug 525).
+        let mut strings: Vec<_> = self.strings.iter().collect();
+        strings.sort();
+        for (name, s) in strings {
             let escaped = Self::escape_llvm_string(s);
             writeln!(
                 &mut self.ir,
@@ -15663,12 +15666,15 @@ tr_done_{idx}:"#).unwrap();
         }
         let param_names: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
         let free_vars = collect_free_vars(body, &param_names);
-        let captured: Vec<(String, String)> = ctx
+        let mut captured: Vec<(String, String)> = ctx
             .locals
             .iter()
             .filter(|(name, _)| free_vars.contains(*name))
             .map(|(n, (t, _))| (n.clone(), t.clone()))
             .collect();
+        // `locals` is a HashMap: sort so the environment layout, and with it the IR, is the same in every
+        // compiler process (Bug 525). The lambda body reads the same `captured` list, so only order changes.
+        captured.sort();
         let env_ptr_name = if captured.is_empty() {
             None
         } else {
