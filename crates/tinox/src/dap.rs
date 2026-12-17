@@ -120,20 +120,9 @@ pub fn run(args: &[String]) {
 
 /// `./<project name>` of the nearest tinox.toml.
 fn default_artifact() -> Option<String> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let toml = dir.join("tinox.toml");
-        if let Ok(content) = std::fs::read_to_string(&toml) {
-            let name = content.lines().find_map(|l| {
-                let (k, v) = l.split_once('=')?;
-                (k.trim() == "name").then(|| v.trim().trim_matches('"').to_string())
-            })?;
-            return Some(dir.join(name).to_string_lossy().into_owned());
-        }
-        if !dir.pop() {
-            return None;
-        }
-    }
+    let root = crate::pm::find_project_root()?;
+    let name = crate::read_project_name()?;
+    Some(root.join(name).to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

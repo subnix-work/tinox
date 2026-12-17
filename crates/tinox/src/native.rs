@@ -20,7 +20,7 @@
 //! that does not exist.
 
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::pm::NativeSettings;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,163 +38,34 @@ pub struct NativeConfig {
     pub cflags: Vec<String>,
 }
 
-static TEST_MODE: AtomicBool = AtomicBool::new(false);
-
-/// `tinox test` calls this once: from then on `[native.test]` overrides `[native]`.
-pub fn set_test_mode(on: bool) {
-    TEST_MODE.store(on, Ordering::Relaxed);
-}
-
-/// Looks for the nearest `tinox.toml` from the current directory upwards
-/// (same lookup as every other tinox.toml reader) and parses `[native]`
-/// (plus `[native.test]` when running tests).
-pub fn read_native_config() -> Result<Option<NativeConfig>, String> {
-    let Ok(mut dir) = std::env::current_dir() else { return Ok(None) };
-    loop {
-        let toml_path = dir.join("tinox.toml");
-        if toml_path.exists() {
-            let content = fs::read_to_string(&toml_path)
-                .map_err(|e| format!("cannot read {}: {e}", toml_path.display()))?;
-            return parse(&content, &dir, TEST_MODE.load(Ordering::Relaxed));
-        }
-        if !dir.pop() {
-            return Ok(None);
-        }
+/// Only test executables inherit the per-key overrides in `[native.test]`.
+pub fn resolve(settings: &NativeSettings, root: &Path, test_mode: bool) -> Option<NativeConfig> {
+    let overrides = if test_mode { settings.test.as_deref() } else { None };
+    let list = |field: fn(&NativeSettings) -> &Option<Vec<String>>| {
+        overrides.and_then(|s| field(s).as_ref()).or_else(|| field(settings).as_ref()).cloned().unwrap_or_default()
+    };
+    let paths = |values: Vec<String>| values.into_iter().map(|s| root.join(s)).collect::<Vec<_>>();
+    let mut config = NativeConfig {
+        root: PathBuf::new(),
+        libs: list(|s| &s.libs),
+        lib_dirs: paths(list(|s| &s.lib_dirs)),
+        rpath: list(|s| &s.rpath),
+        pkg_config: list(|s| &s.pkg_config),
+        objects: paths(list(|s| &s.objects)),
+        sources: paths(list(|s| &s.sources)),
+        cflags: list(|s| &s.cflags),
+    };
+    if config == NativeConfig::default() {
+        return None;
     }
+    config.root = root.to_path_buf();
+    Some(config)
 }
 
-#[derive(Default)]
-struct Raw {
-    libs: Option<Vec<String>>,
-    lib_dirs: Option<Vec<String>>,
-    rpath: Option<Vec<String>>,
-    pkg_config: Option<Vec<String>>,
-    objects: Option<Vec<String>>,
-    sources: Option<Vec<String>>,
-    cflags: Option<Vec<String>>,
-}
-
-impl Raw {
-    /// Keys present in `over` replace the ones here.
-    fn overridden_by(mut self, over: Raw) -> Raw {
-        macro_rules! take {
-            ($($f:ident),*) => { $(if over.$f.is_some() { self.$f = over.$f; })* };
-        }
-        take!(libs, lib_dirs, rpath, pkg_config, objects, sources, cflags);
-        self
-    }
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum Section {
-    Other,
-    Native,
-    NativeTest,
-}
-
-/// Parses the `[native]` table (and, with `test_mode`, the `[native.test]`
-/// overrides) out of a tinox.toml's text. Returns `None` when the file has
-/// neither section.
-pub fn parse(content: &str, root: &Path, test_mode: bool) -> Result<Option<NativeConfig>, String> {
-    let (mut base, mut over) = (Raw::default(), Raw::default());
-    let mut section = Section::Other;
-    let (mut found_base, mut found_test) = (false, false);
-    let mut lines = content.lines().enumerate();
-    while let Some((idx, raw)) = lines.next() {
-        let line = strip_comment(raw).trim().to_string();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            section = match line.as_str() {
-                "[native]" => {
-                    found_base = true;
-                    Section::Native
-                }
-                "[native.test]" => {
-                    found_test = true;
-                    Section::NativeTest
-                }
-                _ => Section::Other,
-            };
-            continue;
-        }
-        if section == Section::Other {
-            continue;
-        }
-        let table = if section == Section::NativeTest { "native.test" } else { "native" };
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| format!("tinox.toml line {}: [{table}] expects `key = value`", idx + 1))?;
-        let key = key.trim();
-        let mut value = value.trim().to_string();
-        // Arrays may span several lines.
-        while value.starts_with('[') && !value.contains(']') {
-            let (_, next) = lines
-                .next()
-                .ok_or_else(|| format!("tinox.toml: unterminated array for [{table}] {key}"))?;
-            value.push(' ');
-            value.push_str(strip_comment(next).trim());
-        }
-        let items = parse_string_array(&value)
-            .ok_or_else(|| format!("tinox.toml line {}: [{table}] {key} must be an array of strings", idx + 1))?;
-        let target = if section == Section::NativeTest { &mut over } else { &mut base };
-        match key {
-            "libs" => target.libs = Some(items),
-            "lib_dirs" => target.lib_dirs = Some(items),
-            "rpath" => target.rpath = Some(items),
-            "pkg_config" => target.pkg_config = Some(items),
-            "objects" => target.objects = Some(items),
-            "sources" => target.sources = Some(items),
-            "cflags" => target.cflags = Some(items),
-            other => {
-                return Err(format!(
-                    "tinox.toml line {}: unknown [{table}] key `{other}` (expected libs, lib_dirs, rpath, pkg_config, objects, sources, cflags)",
-                    idx + 1
-                ))
-            }
-        }
-    }
-    if !found_base && !(test_mode && found_test) {
-        return Ok(None);
-    }
-    let effective = if test_mode { base.overridden_by(over) } else { base };
-    let paths = |v: Option<Vec<String>>| v.unwrap_or_default().iter().map(|s| root.join(s)).collect::<Vec<_>>();
-    Ok(Some(NativeConfig {
-        root: root.to_path_buf(),
-        libs: effective.libs.unwrap_or_default(),
-        lib_dirs: paths(effective.lib_dirs),
-        rpath: effective.rpath.unwrap_or_default(),
-        pkg_config: effective.pkg_config.unwrap_or_default(),
-        objects: paths(effective.objects),
-        sources: paths(effective.sources),
-        cflags: effective.cflags.unwrap_or_default(),
-    }))
-}
-
-fn strip_comment(line: &str) -> &str {
-    let mut in_str = false;
-    for (i, c) in line.char_indices() {
-        match c {
-            '"' => in_str = !in_str,
-            '#' if !in_str => return &line[..i],
-            _ => {}
-        }
-    }
-    line
-}
-
-fn parse_string_array(value: &str) -> Option<Vec<String>> {
-    let inner = value.trim().strip_prefix('[')?.strip_suffix(']')?;
-    let mut out = Vec::new();
-    for part in inner.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        out.push(part.strip_prefix('"')?.strip_suffix('"')?.to_string());
-    }
-    Some(out)
+#[cfg(test)]
+fn parse(content: &str, root: &Path, test_mode: bool) -> Result<Option<NativeConfig>, String> {
+    let manifest = crate::pm::parse_manifest(content)?;
+    Ok(manifest.native.as_ref().and_then(|settings| resolve(settings, root, test_mode)))
 }
 
 impl NativeConfig {
@@ -314,10 +185,11 @@ impl NativeConfig {
         fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
         let obj = out_dir.join(format!("{stem}-{tag}.o"));
         let dep = out_dir.join(format!("{stem}-{tag}.d"));
-        if is_up_to_date(&obj, &dep, src) {
+        if is_up_to_date(&obj, &dep, src, &self.root) {
             return Ok((obj, is_cxx));
         }
         let output = Command::new(compiler)
+            .current_dir(&self.root)
             .args(["-c", "-fPIC", "-O2", "-MMD", "-MF"])
             .arg(&dep)
             .args(&self.cflags)
@@ -341,7 +213,7 @@ impl NativeConfig {
     }
 }
 
-fn is_up_to_date(obj: &Path, dep: &Path, src: &Path) -> bool {
+fn is_up_to_date(obj: &Path, dep: &Path, src: &Path, root: &Path) -> bool {
     let Ok(obj_time) = fs::metadata(obj).and_then(|m| m.modified()) else { return false };
     let newer = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).map(|t| t > obj_time).unwrap_or(true);
     if newer(src) {
@@ -353,7 +225,7 @@ fn is_up_to_date(obj: &Path, dep: &Path, src: &Path) -> bool {
     deps.replace("\\\n", " ")
         .split_whitespace()
         .skip(1)
-        .all(|p| !newer(Path::new(p)))
+        .all(|p| !newer(&root.join(p)))
 }
 
 fn pkg_config_output(pkg: &str, what: &str) -> Result<Vec<String>, String> {
@@ -450,9 +322,16 @@ driver = "sqlite"
     }
 
     #[test]
+    fn native_test_empty_array_clears_an_inherited_list() {
+        let toml = "[native]\nlibs = ['real']\n[native.test]\nlibs = []\n";
+        assert!(parse(toml, Path::new("/p"), true).unwrap().is_none());
+        assert_eq!(parse(toml, Path::new("/p"), false).unwrap().unwrap().libs, ["real"]);
+    }
+
+    #[test]
     fn native_test_validates_like_native() {
         let err = parse("[native.test]\nlib = [\"a\"]\n", Path::new("/p"), true).unwrap_err();
-        assert!(err.contains("unknown [native.test] key `lib`"), "{err}");
+        assert!(err.contains("native.test") && err.contains("unknown field `lib`"), "{err}");
     }
 
     #[test]
@@ -463,13 +342,13 @@ driver = "sqlite"
     #[test]
     fn unknown_key_is_an_error() {
         let err = parse("[native]\nlib = [\"a\"]\n", Path::new("/p"), false).unwrap_err();
-        assert!(err.contains("unknown [native] key `lib`"), "{err}");
+        assert!(err.contains("native") && err.contains("unknown field `lib`"), "{err}");
     }
 
     #[test]
     fn non_array_value_is_an_error() {
         let err = parse("[native]\nlibs = \"a\"\n", Path::new("/p"), false).unwrap_err();
-        assert!(err.contains("array of strings"), "{err}");
+        assert!(err.contains("native.libs") && err.contains("sequence"), "{err}");
     }
 
     #[test]
