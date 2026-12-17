@@ -2,6 +2,7 @@ pub mod codegen;
 pub mod target;
 
 pub use codegen::CodeGen;
+pub use codegen::ProductionFacts;
 pub use codegen::{TestArg, TestEntry};
 pub use target::Target;
 pub use codegen::DiComponentInfo;

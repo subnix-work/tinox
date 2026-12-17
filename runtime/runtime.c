@@ -7253,7 +7253,19 @@ void httpSetTlsClientCertFile(const char* certPath, const char* keyPath) {
     _tinox_tls_client_key_path = keyPath ? strdup(keyPath) : NULL;
 }
 
+// Disabling certificate verification is an allowed exception, never a silent one (#815): the
+// first time a process turns it on, say so on stderr. Once per process, so a client that sets it
+// per request does not flood the log.
+static atomic_bool _tinox_tls_insecure_reported;
+static void tls_report_insecure(const char* how) {
+    bool expected = false;
+    if (atomic_compare_exchange_strong(&_tinox_tls_insecure_reported, &expected, true))
+        fprintf(stderr, "tinox: warning: TLS certificate verification disabled for outgoing HTTPS (%s); "
+                        "the peer is not authenticated\n", how);
+}
+
 void httpSetTlsInsecureSkipVerify(int64_t enabled) {
+    if (enabled) tls_report_insecure("Http::setTlsInsecureSkipVerify");
     _tinox_tls_insecure_skip_verify = enabled ? 1 : 0;
 }
 
@@ -11590,6 +11602,7 @@ static TinoxHttpResponse* http_request(const char* method, const char* url, cons
 int64_t* httpRequestEx(const char* method, const char* url, const char* body, const char* headers,
                        const char* ca, const char* cert, const char* key, int64_t insecure,
                        int64_t connect_ms, int64_t read_ms, int64_t total_ms, int64_t pool) {
+    if (insecure && !strncmp(url, "https:", 6)) tls_report_insecure("HttpClient.tlsInsecureSkipVerify");
     TinoxHttpOpts opts = {
         .headers = headers && *headers ? headers : NULL,
         .ca_cert_path = ca && *ca ? ca : NULL,
@@ -16116,6 +16129,31 @@ void tinox_config_validate(const char* table) {
             if (strcmp(v, "true") && strcmp(v, "1") && strcmp(v, "yes") && strcmp(v, "on") && strcmp(v, "false") && strcmp(v, "0") && strcmp(v, "no") && strcmp(v, "off")) {
                 fprintf(stderr, "tinox: invalid configuration: key '%s' is not a valid boolean (true/false/1/0/yes/no/on/off)\n", line); problems++;
             }
+        }
+    }
+    if (problems) {
+        fprintf(stderr, "tinox: %d configuration problem(s); refusing to start\n", problems);
+        exit(1);
+    }
+}
+
+// Startup check for environment variables a feature reads lazily (newline-separated names):
+// reports every missing one, never echoes values, and exits before any component starts (#815).
+void tinox_require_env(const char* names, const char* who) {
+    int problems = 0;
+    const char* p = names;
+    while (p && *p) {
+        const char* nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        char name[128];
+        if (n >= sizeof(name)) n = sizeof(name) - 1;
+        memcpy(name, p, n);
+        name[n] = '\0';
+        p = nl ? nl + 1 : p + n;
+        const char* v = getenv(name);
+        if (n && (!v || !*v)) {
+            fprintf(stderr, "tinox: invalid configuration: %s requires environment variable %s\n", who, name);
+            problems++;
         }
     }
     if (problems) {

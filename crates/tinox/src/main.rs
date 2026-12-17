@@ -27,6 +27,7 @@ mod reference;
 mod runtime_cache;
 mod build_cache;
 mod native;
+mod production;
 mod describe;
 mod explain;
 mod diagnostics;
@@ -429,8 +430,20 @@ fn build(args: &[String]) {
             })
     });
 
-    match compile_file(&input_file, &output_name, opt) {
-        Ok(_) => {
+    match compile_file_with_summary(&input_file, &output_name, opt) {
+        Ok((_, summary)) => {
+            // A release build of a project documents its production configuration next to the
+            // binary, redacted (#815, docs/production-profile.md).
+            if let (OptLevel::Release, Some(summary)) = (opt, summary) {
+                let path = format!("{output_name}.config.json");
+                let text = serde_json::to_string_pretty(&summary).unwrap_or_default() + "\n";
+                if let Err(e) = fs::write(&path, text) {
+                    diagnostics::finish(args, Err(Failure::new("driver", Some(&path), None,
+                        format!("cannot write the configuration summary {path}: {e}"))));
+                }
+                let warnings = summary["warnings"].as_array().map_or(0, Vec::len);
+                eprintln!("Configuration summary: {path} ({warnings} warning(s))");
+            }
             let artifact = Path::new(&output_name).canonicalize().unwrap_or_else(|_| PathBuf::from(&output_name));
             diagnostics::set_artifact(&artifact.to_string_lossy());
             diagnostics::finish_with_message(args, Ok(()), &format!("Compiled successfully: {} ({:?})", output_name, opt))
@@ -5386,6 +5399,13 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<(
 }
 
 fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<PathBuf, Failure> {
+    compile_file_with_summary(input_path, output_name, opt).map(|(path, _)| path)
+}
+
+/// [`compile_file`] that also returns the redacted production configuration summary (#815) for
+/// a project with a manifest package; `None` for a loose source file.
+fn compile_file_with_summary(input_path: &str, output_name: &str, opt: OptLevel)
+    -> Result<(PathBuf, Option<serde_json::Value>), Failure> {
     let _stage = tinox_common::frontend::Stage::new("total-build");
     let mut build = build_cache::Build::begin(output_name)?;
     let input_guard = build_cache::InputGuard::begin();
@@ -5393,6 +5413,10 @@ fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<Pa
     tinox_codegen::target::Target::resolve()
         .map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
     let (codegen, project) = generate_program(input_path, opt, true)?;
+    let summary = project.manifest.package.is_some().then(|| {
+        let collector = format!("{:?}", native_collector().unwrap_or(Collector::Boehm)).to_lowercase();
+        production::summary(&project.manifest, &codegen.production_facts(), &collector)
+    });
     let ir = codegen.into_ir();
     let options = runtime_options(&project, false).map_err(|e| Failure::new("toolchain", Some(input_path), None, e))?;
     let inputs = input_guard.snapshot();
@@ -5407,7 +5431,7 @@ fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<Pa
         fingerprint()
     } else { None };
     let force = env::args().any(|arg| arg == "--force");
-    if let Some(executable) = build.reuse(key.as_deref(), force) { return Ok(executable); }
+    if let Some(executable) = build.reuse(key.as_deref(), force) { return Ok((executable, summary)); }
     build_cache::trace("miss: compiling application backend");
     let ir_path = build.ir_path();
     fs::write(&ir_path, &ir).map_err(|e| format!("Failed to write IR: {}", e))?;
@@ -5426,7 +5450,7 @@ fn compile_file(input_path: &str, output_name: &str, opt: OptLevel) -> Result<Pa
     // Compiler/header/config changes during compilation cannot create a marker
     // for an output compiled from a different native configuration.
     let key = key.filter(|key| fingerprint().as_ref() == Some(key));
-    Ok(build.publish(key.as_deref(), &inputs, linked)?)
+    Ok((build.publish(key.as_deref(), &inputs, linked)?, summary))
 }
 
 /// IR verifier gate: run the LLVM verifier on the generated .ll so invalid IR
