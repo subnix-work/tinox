@@ -2785,6 +2785,7 @@ static pthread_once_t g_limits_once = PTHREAD_ONCE_INIT;
 static atomic_llong g_active_tasks, g_peak_tasks, g_rejected_tasks;
 static atomic_llong g_open_conns, g_peak_conns, g_rejected_conns;
 static atomic_llong g_offload_accepted, g_offload_rejected; // @Blocking routes (#552)
+static atomic_llong g_offload_inflight; // accepted @Blocking jobs not finished yet (running + queued, #854)
 static atomic_llong g_active_ws, g_peak_ws, g_rejected_ws;
 // Queue (wait-for-slot) accounting shared by the task and WebSocket budgets.
 static atomic_llong g_waiting, g_wait_total_ms, g_wait_max_ms, g_wait_timeouts;
@@ -3059,6 +3060,7 @@ static int tinox_limits_metrics_text(char* buf, size_t cap) {
         "# TYPE tinox_queue_timeouts_total counter\ntinox_queue_timeouts_total %lld\n"
         "# TYPE tinox_blocking_route_jobs_total counter\ntinox_blocking_route_jobs_total %lld\n"
         "# TYPE tinox_blocking_route_rejected_total counter\ntinox_blocking_route_rejected_total %lld\n"
+        "# TYPE tinox_blocking_route_inflight gauge\ntinox_blocking_route_inflight %lld\n"
         "# TYPE tinox_gc_heap_bytes gauge\ntinox_gc_heap_bytes %lld\n"
         "# TYPE tinox_gc_free_bytes gauge\ntinox_gc_free_bytes %lld\n"
         "# TYPE tinox_gc_used_estimate_bytes gauge\ntinox_gc_used_estimate_bytes %lld\n"
@@ -3074,7 +3076,7 @@ static int tinox_limits_metrics_text(char* buf, size_t cap) {
         (long long)l->queue_wait_ms, (long long)atomic_load(&g_waiting),
         (long long)atomic_load(&g_wait_total_ms), (long long)atomic_load(&g_wait_max_ms),
         (long long)atomic_load(&g_wait_timeouts),
-        (long long)atomic_load(&g_offload_accepted), (long long)atomic_load(&g_offload_rejected),
+        (long long)atomic_load(&g_offload_accepted), (long long)atomic_load(&g_offload_rejected), (long long)atomic_load(&g_offload_inflight),
         (long long)gcStat(0), (long long)gcStat(1), (long long)gcStat(5),
         (long long)gcStat(3), (long long)gcStat(4));
 }
@@ -13872,6 +13874,7 @@ static void* tinox_offload_run(void* arg) {
         atomic_fetch_sub(&g_open_conns, 1);
     }
     service_work_release_token();
+    atomic_fetch_sub(&g_offload_inflight, 1);
     free(job->raw);
     free(job);
     return NULL;
@@ -13933,12 +13936,14 @@ static void tinox_process_request(TinoxHttpServer* srv, int64_t client_fd, char*
         job->raw = (char*)malloc(raw_len + 1);
         memcpy(job->raw, raw_req, raw_len);
         job->raw[raw_len] = '\0';
+        atomic_fetch_add(&g_offload_inflight, 1);
         if (executor_submit_raw(route_offload, tinox_offload_run, job)) {
             atomic_fetch_add(&g_offload_accepted, 1);
             *offloaded_out = 1;
             return;
         }
         // Queue full (or pool shut down): say so at once instead of queueing without bound.
+        atomic_fetch_sub(&g_offload_inflight, 1);
         service_work_release_token();
         free(job->raw);
         free(job);
