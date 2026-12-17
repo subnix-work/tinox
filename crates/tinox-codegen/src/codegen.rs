@@ -2152,6 +2152,7 @@ impl CodeGen {
         // Metrics runtime
         writeln!(&mut self.ir, "declare void @tinox_counter_inc(i8*)").unwrap();
         writeln!(&mut self.ir, "declare i64 @tinox_message_handler_failed(i8*, i64)").unwrap();
+        writeln!(&mut self.ir, "declare i64 @tinox_amqp_consumer_reconnect_wait(i8*, i8*, i64)").unwrap();
         writeln!(&mut self.ir, "declare i64 @tinox_telemetry_message_begin(i8*)").unwrap();
         writeln!(&mut self.ir, "declare i64 @tinox_mdc_put(i8*, i8*)").unwrap();
         writeln!(&mut self.ir, "declare void @tinox_telemetry_message_end(i64)").unwrap();
@@ -4036,6 +4037,15 @@ tr_done_{idx}:"#).unwrap();
     /// Instance a generated per-connection/consumer loop runs its callbacks on: the shared singleton
     /// (injection included) for an `@ApplicationComponent`/`@Startup` class, a fresh object with
     /// field defaults otherwise.
+    /// Field index of a stdlib message class, by name (Bug 523): the generated consumer loops read
+    /// these fields directly, and a package release can reorder them.
+    pub(super) fn message_field_index(&self, class_name: &str, field: &str) -> usize {
+        self.struct_layouts
+            .get(class_name)
+            .and_then(|fields| fields.iter().position(|f| f == field))
+            .unwrap_or_else(|| panic!("{class_name} has no field '{field}': the consumer loop cannot be generated for this package version"))
+    }
+
     pub(super) fn emit_callback_instance(&mut self, class_name: &str, inst_size: i64) {
         let shared = self.di_components.iter().any(|component|
             component.class_name == class_name
@@ -4804,6 +4814,20 @@ tr_done_{idx}:"#).unwrap();
             let pass_ptr = self.emit_lambda_string_literal(&c.pass);
             let address_ptr = self.emit_lambda_string_literal(&c.address);
             let name_ptr = self.emit_lambda_string_literal("tinox-consumer");
+            let consumer_label = self.emit_lambda_string_literal(&format!("{} (address {})", c.class_name, c.address));
+            let unreachable_reason = self.emit_lambda_string_literal("broker unreachable");
+            let setup_reason = self.emit_lambda_string_literal("session or link setup failed");
+            let ok_idx = self.message_field_index("Amqp10Message", "ok");
+            let err_idx = self.message_field_index("Amqp10Message", "errorMessage");
+            let delivery_idx = self.message_field_index("Amqp10Message", "deliveryId");
+            let service = self.service_enabled();
+            use amqp091_adapter::{amqp_reconnect_ir, amqp_setup_failed_ir};
+
+            // Bug 523: reconnect after losing an established connection (same contract as the
+            // 0-9-1 consumer); the instance is created once and keeps its state.
+            writeln!(&mut self.lambda_ir, "  %reconnect_slot = alloca i64\n  store i64 0, i64* %reconnect_slot\n  %connected_slot = alloca i64\n  store i64 0, i64* %connected_slot").unwrap();
+            self.emit_callback_instance(&c.class_name, inst_size);
+            writeln!(&mut self.lambda_ir, "  br label %connect\nconnect:").unwrap();
 
             writeln!(&mut self.lambda_ir, "  %conn_obj = call i64* @Amqp10Connection_connect(i64* null, i8* {host_ptr}, i64 {port}, i8* {user_ptr}, i8* {pass_ptr})", port = c.port).unwrap();
             writeln!(&mut self.lambda_ir, "  %conn_field = getelementptr %class.Amqp10Connection, ptr %conn_obj, i32 0, i32 0").unwrap();
@@ -4812,7 +4836,7 @@ tr_done_{idx}:"#).unwrap();
             writeln!(&mut self.lambda_ir, "  br i1 %conn_bad, label %connect_fail, label %do_begin").unwrap();
 
             writeln!(&mut self.lambda_ir, "connect_fail:").unwrap();
-            writeln!(&mut self.lambda_ir, "  ret i64 1").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", amqp_setup_failed_ir("cf", 1, false, None, &consumer_label, &unreachable_reason)).unwrap();
 
             writeln!(&mut self.lambda_ir, "do_begin:").unwrap();
             writeln!(&mut self.lambda_ir, "  %sess_obj = call i64* @Amqp10Session_begin(i64* null, i64* %conn_obj)").unwrap();
@@ -4822,14 +4846,7 @@ tr_done_{idx}:"#).unwrap();
             writeln!(&mut self.lambda_ir, "  br i1 %chan_bad, label %begin_fail, label %do_attach").unwrap();
 
             writeln!(&mut self.lambda_ir, "begin_fail:").unwrap();
-            if self.service_enabled() {
-                writeln!(
-                    &mut self.lambda_ir,
-                    "  call void @tinox_service_close_connection(i64 %conn_val)"
-                )
-                .unwrap();
-            }
-            writeln!(&mut self.lambda_ir, "  ret i64 2").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", amqp_setup_failed_ir("bf", 2, service, Some("@Amqp10Connection_close"), &consumer_label, &setup_reason)).unwrap();
 
             writeln!(&mut self.lambda_ir, "do_attach:").unwrap();
             writeln!(&mut self.lambda_ir, "  %link_obj = call i64* @Amqp10Link_attach(i64* null, i64* %sess_obj, i8* {name_ptr}, i1 1, i8* {address_ptr})").unwrap();
@@ -4839,17 +4856,10 @@ tr_done_{idx}:"#).unwrap();
             writeln!(&mut self.lambda_ir, "  br i1 %handle_bad, label %attach_fail, label %consumer_ready").unwrap();
 
             writeln!(&mut self.lambda_ir, "attach_fail:").unwrap();
-            if self.service_enabled() {
-                writeln!(
-                    &mut self.lambda_ir,
-                    "  call void @tinox_service_close_connection(i64 %conn_val)"
-                )
-                .unwrap();
-            }
-            writeln!(&mut self.lambda_ir, "  ret i64 3").unwrap();
+            writeln!(&mut self.lambda_ir, "{}", amqp_setup_failed_ir("af", 3, service, Some("@Amqp10Connection_close"), &consumer_label, &setup_reason)).unwrap();
 
             writeln!(&mut self.lambda_ir, "consumer_ready:").unwrap();
-            self.emit_callback_instance(&c.class_name, inst_size);
+            writeln!(&mut self.lambda_ir, "  store i64 1, i64* %connected_slot\n  store i64 0, i64* %reconnect_slot").unwrap();
             writeln!(&mut self.lambda_ir, "  br label %recv_loop").unwrap();
 
             writeln!(&mut self.lambda_ir, "recv_loop:").unwrap();
@@ -4868,10 +4878,22 @@ tr_done_{idx}:"#).unwrap();
             // A cancelled blocking receive (service shutdown) returns null with the error slot
             // set: never dereference it (issue #676); go back to the loop head, which sees the stop.
             writeln!(&mut self.lambda_ir, "  %msg_is_null = icmp eq i64* %msg_obj, null\n  br i1 %msg_is_null, label %msg_cancelled, label %msg_present\nmsg_cancelled:\n  store i64 0, i64* @__tinox_err\n  br label %recv_loop\nmsg_present:").unwrap();
-            writeln!(&mut self.lambda_ir, "  %ok_field = getelementptr %class.Amqp10Message, ptr %msg_obj, i32 0, i32 3").unwrap();
+            writeln!(&mut self.lambda_ir, "  %ok_field = getelementptr %class.Amqp10Message, ptr %msg_obj, i32 0, i32 {ok_idx}").unwrap();
             writeln!(&mut self.lambda_ir, "  %ok_val = load i64, i64* %ok_field").unwrap();
             writeln!(&mut self.lambda_ir, "  %is_ok = icmp ne i64 %ok_val, 0").unwrap();
-            writeln!(&mut self.lambda_ir, "  br i1 %is_ok, label %handle_msg, label %recv_loop").unwrap();
+            writeln!(&mut self.lambda_ir, "  br i1 %is_ok, label %handle_msg, label %not_ok").unwrap();
+            // Bug 523: a failure without a delivery (EOF, close/detach from the broker, a protocol
+            // error) means the link is gone: looping back re-read the dead inbox forever (a busy
+            // loop). Report and reconnect. A failed message that has a delivery id is skipped as before.
+            writeln!(&mut self.lambda_ir, "not_ok:\n  %bad_delivery_field = getelementptr %class.Amqp10Message, ptr %msg_obj, i32 0, i32 {delivery_idx}\n  %bad_delivery = load i64, i64* %bad_delivery_field\n  %link_gone = icmp eq i64 %bad_delivery, -1\n  br i1 %link_gone, label %connection_lost, label %recv_loop\nconnection_lost:").unwrap();
+            if service {
+                writeln!(&mut self.lambda_ir, "  %lost_stopping = call i1 @serviceIsStopping()\n  br i1 %lost_stopping, label %service_close, label %lost_reconnect\nlost_reconnect:").unwrap();
+            }
+            writeln!(&mut self.lambda_ir, "  %lost_err_field = getelementptr %class.Amqp10Message, ptr %msg_obj, i32 0, i32 {err_idx}\n  %lost_err = load i8*, i8** %lost_err_field\n  call void @Amqp10Connection_close(i64* %conn_obj)").unwrap();
+            if service {
+                writeln!(&mut self.lambda_ir, "  call void @tinox_service_close_connection(i64 %conn_val)").unwrap();
+            }
+            writeln!(&mut self.lambda_ir, "{}", amqp_reconnect_ir("lost", &consumer_label, "%lost_err")).unwrap();
 
             writeln!(&mut self.lambda_ir, "handle_msg:").unwrap();
             if self.service_enabled() {
@@ -4907,7 +4929,7 @@ tr_done_{idx}:"#).unwrap();
             }
             writeln!(&mut self.lambda_ir, "  br label %recv_loop").unwrap();
             writeln!(&mut self.lambda_ir, "ack_message:").unwrap();
-            writeln!(&mut self.lambda_ir, "  %delivery_field = getelementptr %class.Amqp10Message, ptr %msg_obj, i32 0, i32 2").unwrap();
+            writeln!(&mut self.lambda_ir, "  %delivery_field = getelementptr %class.Amqp10Message, ptr %msg_obj, i32 0, i32 {delivery_idx}").unwrap();
             writeln!(&mut self.lambda_ir, "  %delivery_val = load i64, i64* %delivery_field").unwrap();
             writeln!(&mut self.lambda_ir, "  call void @Amqp10Link_ack(i64* %link_obj, i64 %delivery_val)").unwrap();
             if self.service_enabled() {

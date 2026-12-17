@@ -5,4 +5,5 @@ class AmqpMessage091 {
     var contentType: String
     var body: List<Int64>
     var ok: Bool
+    var errorMessage: String
 }
