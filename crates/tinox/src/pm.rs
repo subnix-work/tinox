@@ -3,6 +3,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod service_config;
+pub use service_config::{DbConfig, DevConfig, Metrics, Startup};
 use serde::{Deserialize, Serialize};
 
 /// `[package]`'s `name`/`version`/`description`/`group` — parsed/written by
@@ -149,6 +151,10 @@ fn resolve_registry_base_url(explicit_repo: Option<&str>, manifest: &TinoxManife
 pub struct TinoxManifest {
     pub package: Option<Package>,
     pub language: Language,
+    pub database: Option<DbConfig>,
+    pub metrics: Metrics,
+    pub startup: Startup,
+    pub dev: DevConfig,
     pub dependencies: Vec<Dependency>,
     pub repositories: Vec<Repository>,
     pub overrides: Vec<LocalOverride>,
@@ -439,6 +445,13 @@ pub fn find_project_root() -> Option<PathBuf> {
 fn manifest_error(content: &str, mut error: toml_edit::de::Error) -> String {
     error.set_input(None);
     let mut message = error.to_string();
+    // Serde may include the offending scalar even after the TOML source is
+    // removed. Keep the expected type and key without echoing the value.
+    if message.starts_with("invalid type: ") || message.starts_with("invalid value: ") {
+        if let Some((_, expected)) = message.rsplit_once(", expected ") {
+            message = format!("invalid value, expected {expected}");
+        }
+    }
     let location = error.span().and_then(|span| content.get(..span.start)).map(|prefix| {
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
         let column = prefix.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
@@ -466,6 +479,7 @@ pub fn parse_manifest(content: &str) -> Result<TinoxManifest, String> {
         pkg.group = pkg.group.take().filter(|s| !s.is_empty());
         pkg.entry = pkg.entry.take().filter(|s| !s.is_empty());
     }
+    manifest.dev.devui_image = manifest.dev.devui_image.take().filter(|s| !s.is_empty());
     for dep in &mut manifest.dependencies {
         dep.url = dep.url.take().filter(|s| !s.is_empty());
         dep.repository = dep.repository.take().filter(|s| !s.is_empty());
@@ -481,7 +495,11 @@ pub fn read_manifest(root: &Path) -> Result<TinoxManifest, String> {
     }
     let content = crate::build_cache::read_to_string(&toml_path)
         .map_err(|e| format!("Cannot read tinox.toml: {}", e))?;
-    parse_manifest(&content).map_err(|e| format!("{}: {e}", toml_path.display()))
+    let mut manifest = parse_manifest(&content).map_err(|e| format!("{}: {e}", toml_path.display()))?;
+    if let Some(db) = &mut manifest.database {
+        db.root = root.to_path_buf();
+    }
+    Ok(manifest)
 }
 
 /// `read_manifest` for the project being built: a `[package]` section

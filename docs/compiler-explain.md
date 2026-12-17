@@ -21,6 +21,25 @@ WebSocket endpoints without an explicit annotation port. It is not a runtime
 configuration lookup. UI ports come from annotation processing; HTTP/3 ports come
 from `@Http3RestController`.
 
+Project mode searches upward from the working directory for `tinox.toml`. With an
+explicit file, `check`, `build`, `run` and `explain --bootstrap` select the nearest
+manifest above the resolved source file for the service settings below. A file
+outside a project uses the defaults. Database changelog paths are relative to the
+selected manifest. The same driver is used during validation, code generation and
+native linking.
+
+| Table | Defaults and accepted settings |
+|---|---|
+| `[database]` | Omit for no database. A configured database needs `driver` set to `"sqlite"`, `"mysql"` or `"postgres"`. The default pool is 5, the URL is empty, the changelog is `migrations/changelog.yaml` and both migration flags are false. |
+| `[metrics]` | Disabled by default. The default path is `"/metrics"`. A custom path must start with `/` and contain no control characters. |
+| `[startup]` | `banner = true` by default for programs with automatic startup. |
+| `[dev]` | Disabled by default. The port defaults to 9090 and must be between 1 and 65535. An empty `devui_image` selects the default image. |
+
+Use TOML booleans and integers without quotes. Literal strings and trailing
+comments are supported. Remove duplicate assignments and correct invalid types
+before building or installing dependencies. For example, replace `enabled = "false"`
+with `enabled = false`. Release builds still warn when the dev API is enabled.
+
 The text output lists the entry point, eager initializers, background tasks,
 listeners or broker destinations, routes, component scopes, injection providers,
 configuration bindings, and spawn/call/join ordering. The JSON success envelope is:
