@@ -39,16 +39,17 @@ class Main
     fnc main() -> Int32 {
         // listenTls() only binds (like listen()) — no accept-loop race, unlike
         // HttpServer::listenTls which binds AND loops in one blocking call.
-        const srv: Int64 = WsServer::listenTls(47701, "tls_cert.pem", "tls_key.pem")
+        const srv: Int64 = WsServer::listenTls(0, "tls_cert.pem", "tls_key.pem")
         if (srv < 0) {
             println("bind failed")
             return 1
         }
+        const port = httpServerBoundPort(srv)
         const handle = spawn acceptOnce(srv)
 
         // --- Positive path: verify=false accepts the self-signed test cert ---
         const cfd: Int64 = socketCreateTcp()
-        socketConnect(cfd, "127.0.0.1", 47701)
+        socketConnect(cfd, "127.0.0.1", port)
         const cconn: Int64 = httpConnFromFdTls(cfd, "localhost", false)
         if (cconn < 0) {
             println("tls handshake failed")
@@ -78,7 +79,7 @@ class Main
         // --- Negative path: verify=true must reject the self-signed cert ---
         const handle2 = spawn acceptRejected(srv)
         const cfd2: Int64 = socketCreateTcp()
-        socketConnect(cfd2, "127.0.0.1", 47701)
+        socketConnect(cfd2, "127.0.0.1", port)
         const cconn2: Int64 = httpConnFromFdTls(cfd2, "localhost", true)
         if (cconn2 < 0) {
             println("ok-verify-reject")

@@ -69,15 +69,16 @@ class Main
 
 
     fnc main() -> Int32 {
-        const srv = httpServerCreateTls(47705, "tls_cert.pem", "tls_key.pem")
+        const srv = httpServerCreateTls(0, "tls_cert.pem", "tls_key.pem")
         if (srv < 0) {
             println("bind failed")
             return 1
         }
+        const port = httpServerBoundPort(srv)
         const handle = spawn fakeBrokerTls(srv)
 
         // --- Positive path: verify=false accepts the self-signed test cert ---
-        const c = AmqpConnection091::connectTls("127.0.0.1", 47705, "/", "guest", "guest", false)
+        const c = AmqpConnection091::connectTls("127.0.0.1", port, "/", "guest", "guest", false)
         const brokerOk = await handle
 
         if (c.conn > 0) {
@@ -92,7 +93,7 @@ class Main
 
         // --- Negative path: verify=true must reject the self-signed cert ---
         const handle2 = spawn acceptRejected(srv)
-        const c2 = AmqpConnection091::connectTls("127.0.0.1", 47705, "/", "guest", "guest", true)
+        const c2 = AmqpConnection091::connectTls("127.0.0.1", port, "/", "guest", "guest", true)
         if (c2.conn <= 0) {
             println("ok-verify-reject")
         }
