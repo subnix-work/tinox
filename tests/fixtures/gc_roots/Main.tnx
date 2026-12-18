@@ -1,0 +1,278 @@
+// Collector root audit (#795, docs/gc-roots.md). SEED=<n> N=<items>. Prints one line per root
+// kind (`root <kind> <checksum>`), which the harness (crates/tinox/tests/gc_roots.rs) compares with
+// an independent oracle, one per probe (`probe <location> <retained> <intact>`, see roots.c) and
+// `probe unreachable-cycle <ring bytes> <bytes left after dropping it>`.
+import tinox.core.debug
+import tinox.core.env
+import Node
+
+extern fn gcroots_scrub() -> Nothing
+extern fn gcroots_native_global(seed: Int64, n: Int64) -> Int64
+extern fn gcroots_native_register(seed: Int64, n: Int64) -> Int64
+extern fn gcroots_attached(seed: Int64, n: Int64, useTls: Int64) -> Int64
+extern fn gcroots_live_after_collect() -> Int64
+extern fn gcroots_stash(kind: Int64) -> Int64
+extern fn gcroots_unstash(kind: Int64) -> Nothing
+extern fn gcroots_probe_object_bytes() -> Int64
+extern fn gcroots_tls_probe(kind: Int64) -> String
+extern fn gcroots_main_tls_probe(kind: Int64) -> String
+extern fn gcroots_verify(kind: Int64, retained: Int64) -> Int64
+
+class Main
+{
+    fnc seedFor(base: Int64, k: Int64) -> Int64
+    {
+        return 1 + (base * 31 + k) % 2147483646
+    }
+
+    fnc step(s: Int64) -> Int64
+    {
+        return (s * 16807) % 2147483647
+    }
+
+    // Collect, overwrite freed memory with fresh allocations, collect again.
+    fnc collect() -> Nothing
+    {
+        Debug::gcCollect()
+        gcroots_scrub()
+        Debug::gcCollect()
+    }
+
+    fnc node(s: Int64) -> Node
+    {
+        return Node { value: s, label: "v" + s.toString(), next: [] }
+    }
+
+    fnc nodes(seed: Int64, n: Int64) -> List<Node>
+    {
+        var xs: List<Node> = []
+        var s = seed
+        for i in 0..n
+        {
+            s = Main::step(s)
+            xs.push(Main::node(s))
+        }
+        return xs
+    }
+
+    // Sum of the values; a label that no longer matches its value is a corrupted survivor.
+    fnc total(xs: List<Node>) -> Int64
+    {
+        var sum = 0
+        for x in xs
+        {
+            if (x.label != "v" + x.value.toString()) { throw "corrupted node " + x.label }
+            sum = (sum + x.value) % 1000000007
+        }
+        return sum
+    }
+
+    fnc consume(xs: List<Node>) -> Int64
+    {
+        Main::collect()
+        return Main::total(xs)
+    }
+
+    fnc produce(seed: Int64, n: Int64) -> List<Node>
+    {
+        const xs = Main::nodes(seed, n)
+        Main::collect()
+        return xs
+    }
+
+    fnc hold(ms: Int64) -> Int64
+    {
+        sleep_ms(ms)
+        return 0
+    }
+
+    fnc capture(seed: Int64, n: Int64) -> fnc() -> Int64
+    {
+        const xs = Main::nodes(seed, n)
+        return fn() { return Main::total(xs) }
+    }
+
+    fnc stack(seed: Int64, n: Int64) -> Int64
+    {
+        const xs = Main::nodes(seed, n)
+        Main::collect()
+        return Main::total(xs)
+    }
+
+    fnc closure(seed: Int64, n: Int64) -> Int64
+    {
+        const f = Main::capture(seed, n)
+        Main::collect()
+        return f()
+    }
+
+    fnc taskArgument(seed: Int64, n: Int64) -> Int64
+    {
+        const t = spawn Main::consume(Main::nodes(seed, n))
+        return await t
+    }
+
+    fnc taskResult(seed: Int64, n: Int64) -> Int64
+    {
+        const t = spawn Main::produce(seed, n)
+        const xs = await t
+        Main::collect()
+        return Main::total(xs)
+    }
+
+    // The list's buffer is reallocated while collections run between pushes.
+    fnc resizeList(seed: Int64, n: Int64) -> Int64
+    {
+        var xs: List<Node> = []
+        var s = seed
+        for i in 0..n
+        {
+            s = Main::step(s)
+            xs.push(Main::node(s))
+            if (i % 256 == 255) { Debug::gcCollect() }
+        }
+        Main::collect()
+        return Main::total(xs)
+    }
+
+    fnc resizeMap(seed: Int64, n: Int64) -> Int64
+    {
+        var m: Map<String, Int64> = Map::new()
+        var s = seed
+        for i in 0..n
+        {
+            s = Main::step(s)
+            m.set("k" + i.toString(), s)
+            if (i % 256 == 255) { Debug::gcCollect() }
+        }
+        Main::collect()
+        var sum = 0
+        s = seed
+        for i in 0..n
+        {
+            s = Main::step(s)
+            if (m.get("k" + i.toString()) != s) { throw "map lost k" + i.toString() }
+            sum = (sum + s) % 1000000007
+        }
+        return sum
+    }
+
+    // Eight jobs wait in a one-worker executor queue, each holding its payload, while collections run.
+    fnc queued(seed: Int64, n: Int64) -> Int64
+    {
+        const ex: Int64 = executorCreate(1, 16)
+        const blocker = spawn Main::hold(300) on ex
+        var jobs: List<Task<Int64>> = []
+        for j in 0..8 { jobs.push(spawn Main::consume(Main::nodes(Main::seedFor(seed, j), n / 8)) on ex) }
+        if (executorStat(ex, 1) < 1) { throw "no job was queued" }
+        Main::collect()
+        await blocker
+        var sum = 0
+        for job in jobs { sum = (sum + await job) % 1000000007 }
+        executorShutdown(ex, true)
+        return sum
+    }
+
+    // A ring reachable only through its head.
+    fnc cycle(seed: Int64, n: Int64) -> Int64
+    {
+        const ring = Main::nodes(seed, n)
+        for i in 0..n { ring[i].next.push(ring[(i + 1) % n]) }
+        var cursor = ring[0]
+        const head = ring[0]
+        Main::collect()
+        var sum = 0
+        for i in 0..n
+        {
+            if (cursor.label != "v" + cursor.value.toString()) { throw "corrupted ring node" }
+            sum = (sum + cursor.value) % 1000000007
+            cursor = cursor.next[0]
+        }
+        if (cursor.value != head.value) { throw "ring does not close" }
+        return sum
+    }
+
+    fnc ringTask(n: Int64) -> Int64
+    {
+        return Main::dropRing(n)
+    }
+
+    // Live bytes while the ring is still referenced from this frame.
+    fnc dropRing(n: Int64) -> Int64
+    {
+        const ring = Main::nodes(7, n)
+        for i in 0..n { ring[i].next.push(ring[(i + 1) % n]) }
+        Debug::gcCollect()
+        const live = Debug::gcLiveBytes()
+        return live + ring[0].value * 0
+    }
+
+    // "<ring bytes> <retained bytes>": the live heap the ring occupied and the growth left once
+    // it is unreachable (a small fraction of the ring when cycles are reclaimed).
+    fnc unreachableCycle() -> String
+    {
+        Debug::gcCollect()
+        const before = Debug::gcLiveBytes()
+        const t = spawn Main::ringTask(50000)
+        const peak = await t
+        gcroots_scrub()
+        Debug::gcCollect()
+        const after = Debug::gcLiveBytes()
+        return (peak - before).toString() + " " + (after - before).toString()
+    }
+
+    // How many of the probe's objects, held only in the probed location, survive a collection.
+    // "<retained> <intact>": intact is -1 unless the location was rooted (see roots.c).
+    fnc probe(kind: Int64) -> String
+    {
+        const before = gcroots_live_after_collect()
+        const t = spawn gcroots_stash(kind)
+        await t
+        const after = gcroots_live_after_collect()
+        const size = gcroots_probe_object_bytes()
+        const retained = (after - before + size / 2) / size
+        const ok = gcroots_verify(kind, retained)
+        gcroots_unstash(kind)
+        return retained.toString() + " " + ok.toString()
+    }
+
+    fnc report(kind: String, value: Int64) -> Nothing
+    {
+        println("root " + kind + " " + value.toString())
+    }
+
+    // Probes run first, on a fresh heap: after heavy churn a conservative collector keeps more
+    // unreferenced objects alive through stale words, which blurs the control.
+    fnc probes() -> Nothing
+    {
+        println("probe control " + Main::probe(3))
+        println("probe malloc-held " + Main::probe(0))
+        println("probe hidden-pointer " + Main::probe(1))
+        println("probe shared-library-global " + Main::probe(2))
+        println("probe attached-tls " + gcroots_tls_probe(4))
+        println("probe shared-library-tls " + gcroots_tls_probe(5))
+        println("probe main-executable-tls " + gcroots_main_tls_probe(4))
+        println("probe main-shared-library-tls " + gcroots_main_tls_probe(5))
+    }
+
+    fnc main() -> Int32
+    {
+        const base = Env::getVar("SEED").toInt()
+        const n = Env::getVar("N").toInt()
+        Main::probes()
+        Main::report("stack", Main::stack(Main::seedFor(base, 1), n))
+        Main::report("closure", Main::closure(Main::seedFor(base, 2), n))
+        Main::report("task-argument", Main::taskArgument(Main::seedFor(base, 3), n))
+        Main::report("task-result", Main::taskResult(Main::seedFor(base, 4), n))
+        Main::report("resize-list", Main::resizeList(Main::seedFor(base, 5), n))
+        Main::report("resize-map", Main::resizeMap(Main::seedFor(base, 6), n))
+        Main::report("queued-jobs", Main::queued(Main::seedFor(base, 7), n))
+        Main::report("cycle", Main::cycle(Main::seedFor(base, 8), n))
+        Main::report("native-global", gcroots_native_global(Main::seedFor(base, 9), n))
+        Main::report("native-register", gcroots_native_register(Main::seedFor(base, 10), n))
+        Main::report("attached-tls", gcroots_attached(Main::seedFor(base, 11), n, 1))
+        Main::report("attached-stack", gcroots_attached(Main::seedFor(base, 12), n, 0))
+        println("probe unreachable-cycle " + Main::unreachableCycle())
+        return 0
+    }
+}
