@@ -154,17 +154,9 @@ static void exercise_json_frames(void) {
     }
 }
 
-int64_t native_roots(void) {
-    exercise_json_frames();
-    gcCollect();
-    if (*startup_root != 712) abort();
-    exercise_atomic_runs();
-    exercise_slots();
-    pid_t child = fork();
-    if (child < 0) abort();
-    if (!child) { tinox_alloc(16); _exit(1); }
-    int status;
-    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 125) abort();
+// One attached worker round: the worker's TLS root must hold its block across a collection, and
+// the cycle it leaves behind must be swept once it has detached and exited.
+static int64_t worker_round(void) {
     if (pipe(ready) || pipe(release_worker)) abort();
     pthread_t tid;
     if (pthread_create(&tid, NULL, worker, NULL)) abort();
@@ -179,6 +171,25 @@ int64_t native_roots(void) {
     close(ready[0]); close(ready[1]); close(release_worker[0]); close(release_worker[1]);
     size_t swept = tinox_gc_swept_bytes() - before;
     return swept >= 384 * 1024 && gcStat(0) == heap_before - (int64_t)swept;
+}
+
+int64_t native_roots(void) {
+    exercise_json_frames();
+    gcCollect();
+    if (*startup_root != 712) abort();
+    exercise_atomic_runs();
+    exercise_slots();
+    pid_t child = fork();
+    if (child < 0) abort();
+    if (!child) { tinox_alloc(16); _exit(1); }
+    int status;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 125) abort();
+    // One stale register or stack word keeps the whole unreachable cycle alive under a conservative
+    // collector (Bug 556): under heavy CPU load that happened in about 1 of 1000 runs. Three
+    // independent rounds all retaining it would mean an exited thread's roots are still scanned.
+    for (int round = 0; round < 3; round++)
+        if (worker_round()) return 1;
+    return 0;
 }
 
 // Int64 is a documented FFI handle representation. Keep the only reference

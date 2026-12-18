@@ -37,14 +37,15 @@ class Main
 
 
     fnc main() -> Int32 {
-        const srv = WsServer::listen(47633)
+        const srv = WsServer::listen(0)
         if (srv < 0) {
             println("bind failed")
             return 1
         }
+        const port = httpServerBoundPort(srv)
         const handle = spawn fakeServer(srv)
 
-        const conn = WsClient::connect("127.0.0.1", 47633, "/chat")
+        const conn = WsClient::connect("127.0.0.1", port, "/chat")
         if (conn > 0) {
             println("ok-accept")
         }

@@ -28,15 +28,16 @@ class Main
     }
 
     fnc main() -> Int32 {
-        const srv = SseServer::listen(47821)
+        const srv = SseServer::listen(0)
         if (srv < 0) {
             println("bind failed")
             return 1
         }
+        const port = httpServerBoundPort(srv)
         const handle = spawn fakeServer(srv)
 
         const fd = Socket::createTcp()
-        const connected = Socket::connect(fd, "127.0.0.1", 47821)
+        const connected = Socket::connect(fd, "127.0.0.1", port)
         if (connected) {
             println("ok-accept")
         }
