@@ -1,0 +1,18 @@
+@Startup
+@Synchronized
+class Clock
+{
+    private var ticks: Int64 = 0
+
+    fn tick() -> Int64
+    {
+        this.ticks = this.ticks + 1
+        return this.ticks
+    }
+
+    @OnStart
+    fn start() -> Nothing { println("start Clock") }
+
+    @OnStop
+    fn stop() -> Nothing { println("stop Clock") }
+}

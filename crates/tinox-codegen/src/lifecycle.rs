@@ -1,7 +1,7 @@
 //! Explicit service policy shared by lowering and bootstrap inspection.
 use super::CodeGen;
 use serde::Serialize;
-use std::{collections::BTreeSet, fmt::Write};
+use std::fmt::Write;
 use tinox_parser::{AnnotationArg, Class, Literal};
 
 #[derive(Clone, Debug)]
@@ -54,41 +54,11 @@ impl CodeGen {
                 }
             }
         }
-        let owners: BTreeSet<_> = self
-            .lifecycle_hooks
-            .iter()
-            .map(|h| h.class.clone())
-            .collect();
-        fn visit(
-            name: &str,
-            components: &[super::DiComponentInfo],
-            seen: &mut BTreeSet<String>,
-            order: &mut Vec<String>,
-        ) {
-            if !seen.insert(name.into()) {
-                return;
-            }
-            if let Some(component) = components.iter().find(|c| c.class_name == name) {
-                let mut dependencies: Vec<_> = component
-                    .inject_fields
-                    .iter()
-                    .map(|f| f.provider_class.as_str())
-                    .collect();
-                dependencies.sort_unstable();
-                for dependency in dependencies {
-                    visit(dependency, components, seen, order);
-                }
-            }
-            order.push(name.into());
-        }
-        let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        for owner in &owners {
-            visit(owner, &self.di_components, &mut seen, &mut order);
-        }
+        // Hook owners run in the component plan's initialization order (#788).
+        let plan = &self.component_plan;
         self.lifecycle_hooks.sort_by(|a, b| {
-            (order.iter().position(|n| n == &a.class), &a.method, &a.kind).cmp(&(
-                order.iter().position(|n| n == &b.class),
+            (plan.position(&a.class), &a.method, &a.kind).cmp(&(
+                plan.position(&b.class),
                 &b.method,
                 &b.kind,
             ))

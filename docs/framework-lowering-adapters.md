@@ -13,7 +13,8 @@ new type registry, runtime ABI, protocol behavior or scheduling policy.
 | AMQP 1.0 consumer loop | `amqp10_adapter.rs` (#792) | Extracted; contract below. |
 | WebSocket endpoints | `ws_adapter.rs` (#791) | Extracted; contract below. |
 | TCP and HTTP/3 routes | `emit_route_code`, `emit_http3_route_code` | Share checked route inputs; retain protocol-specific listener/response cleanup. |
-| DI and configuration | `emit_di_code` | Preserve scope ownership, construction order and lifecycle hooks. |
+| DI | `di_plan.rs` (#788) plans; `emit_di_code` emits | Extracted; contract below. |
+| Configuration | `emit_config_injection` | Separate key resolution from field stores. |
 | ORM | `orm_plan.rs` (#790) plans; `gen_orm_query`, `gen_orm_save_delete`, `gen_orm_raw`, `emit_entity_code` emit | Planning extracted; contract below and in `docs/orm-queries.md`. |
 | CLI | `cli_entry.rs` (#793) | Extracted; see the `@Command` rules in `docs/SPEC.md`. |
 | JSON | `json_contract.rs` (typecheck) checks the field contract; `json_adapter.rs` (#789) emits | Extracted; contract below. |
@@ -197,4 +198,37 @@ Every consumer reads this same contract:
 - nested DTOs, lists, numeric `JsonValue` values (including integers beyond Int64);
 - nullable fields, a renamed field, an excluded field;
 - REST bodies, validation paths and the generated contract.
+
+## Component plan contract (#788)
+
+The checker (`resolve_di_providers`) selects a provider for every `@Inject` field. `di_plan.rs`
+turns its result into the plan consumed by provider emission, eager startup, lifecycle hooks
+and `tinox explain` (`components`, `component_order`). For each component the plan records:
+- its scope (application, startup, request);
+- its request-cache slot;
+- every injection: field, declared type, provider, provider scope and qualifier.
+
+The plan also fixes the initialization order: a provider comes before every component that
+injects it, independent components are ordered by class name, and dependencies are visited by
+provider name, so the order does not depend on import merge order. Eager `@Startup` creation
+and `@OnStart` hooks follow this order; `@OnStop` hooks run in exactly the reverse order.
+
+`tinox check` and `tinox build` report these errors before any IR is emitted:
+
+| Graph problem | Diagnostic |
+| --- | --- |
+| Cycle | `Cyclic @Inject dependency: A -> B -> C -> A` |
+| No provider | `Missing provider for @Inject 'A.field': ...` |
+| Several providers | `Ambiguous providers for @Inject 'A.field': One, Two; select @Qualifier("name")` |
+| Singleton injects request state | `Singleton cannot capture request-scoped state: A.field -> R; ...` |
+
+The plan re-checks cycles, providers and scopes rather than trusting the checker, so lowering
+never calls a missing provider symbol. An injected field without a layout slot is a hard
+internal error; it used to be stored into slot 0, the vtable.
+
+Tests:
+- `crates/tinox/tests/di_component_plan.rs`: the diagnostics.
+- `tests/e2e/di_component_order`: start and stop order, one instance across injection paths.
+- `request_context.rs`: per-request identity and isolation.
+- `shared_state.rs`: concurrent first access publishes one graph.
 
