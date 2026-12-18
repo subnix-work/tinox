@@ -175,12 +175,13 @@ fn run_once(app: &Path, seed: u64) -> Run {
                 continue;
             }
         };
-        // The fixture reads the objects back once at least half were retained: then all of them
-        // must be intact. Fewer retained = not a root (a conservative collector may keep a few
-        // through stale words). Anything else means objects of a rooted location were lost.
+        // Readable locations (intact >= 0) are judged by reading every object back; the
+        // others by the live-byte count: fewer than half retained = not a root (a conservative
+        // collector may keep a few through stale words).
         let outcome = match intact {
             PROBE_OBJECTS => "rooted",
             -1 if retained < PROBE_OBJECTS / 2 => "not-rooted",
+            -1 => "retained-unreferenced",
             _ => "objects-lost",
         };
         if outcome != if rooted { "rooted" } else { "not-rooted" } {
