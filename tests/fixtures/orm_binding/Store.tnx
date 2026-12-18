@@ -1,0 +1,23 @@
+import tinox.core.db
+import Item
+import Missing
+
+@ApplicationComponent
+class Store
+{
+    @Transactional
+    fn addPair(a: String, b: String) -> Nothing
+    {
+        DB::of(Item).save(Item { id: 0, name: a, note: null, price: 1.5, qty: 1, flag: true })
+        DB::of(Item).save(Item { id: 0, name: b, note: "tx", price: 2.5, qty: 2, flag: false })
+    }
+
+    // The write succeeds, the query fails: the error propagates and the write is rolled back.
+    @Transactional
+    fn addThenFail(name: String) -> Nothing
+    {
+        DB::of(Item).save(Item { id: 0, name: name, note: null, price: 0.5, qty: 0, flag: false })
+        const n = DB::of(Missing).count()
+        println("unreachable " + n.toString())
+    }
+}

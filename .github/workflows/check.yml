@@ -182,7 +182,7 @@ jobs:
           uname -m
           COVERAGE_LANE=arm64-services scripts/check-no-skips.sh --release -p tinox \
             --test db_raw_portable --test db_transactional_drivers --test postgres_raw_query \
-            --test postgres_transactional --test executor --test task_scopes --test foreign_threads \
+            --test postgres_transactional --test orm_binding_drivers --test executor --test task_scopes --test foreign_threads \
             --test extern_ffi --test native_link --test c_abi --test gc_thread_stress --test body_size_limit_curl \
             --test llvm_qualification --test gc_roots
       - name: Container image built and run on ARM64

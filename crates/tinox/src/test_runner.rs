@@ -605,6 +605,7 @@ fn compile_test_exe(source: &str, tests: &[tinox_typecheck::annotations::TestInf
                 is_generated: f.is_generated,
                 not_null: f.not_null,
                 field_llvm_type: f.field_llvm_type.clone(),
+                nullable: f.nullable,
                 enum_name: f.enum_name.clone(),
             }).collect(),
         })

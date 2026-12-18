@@ -180,7 +180,10 @@ pub struct EntityFieldInfo {
     pub is_id: bool,
     pub is_generated: bool,
     pub not_null: bool,
+    /// "i8*" (String, String?, enum), "i1" (Bool), "double" (Float64), "i64" (other integers).
     pub field_llvm_type: String,
+    /// `String?`: a null reference is SQL NULL in both directions.
+    pub nullable: bool,
     /// The enum type of a payload-free enum field: stored as the variant's name in a text column.
     pub enum_name: Option<String>,
 }
@@ -2136,7 +2139,12 @@ fn entity_field_info(f: &FieldDef, name_enums: &HashSet<String>) -> EntityFieldI
         is_generated: f.annotations.iter().any(|a| a.name == "GeneratedValue"),
         not_null: f.annotations.iter().any(|a| a.name == "NotNull"),
         // an enum column is text
-        field_llvm_type: if enum_name.is_some() { "i8*".to_string() } else { field_type_to_llvm(&f.field_type) },
+        field_llvm_type: if enum_name.is_some() {
+            "i8*".to_string()
+        } else {
+            entity_column_llvm_type(&f.field_type).unwrap_or("i64").to_string()
+        },
+        nullable: matches!(f.field_type, Type::Nullable(_)),
         enum_name,
     }
 }
@@ -2334,10 +2342,39 @@ fn expand_decls(
     Ok(())
 }
 
+/// The LLVM storage type of an entity column field the ORM can bind and read back, or `None`
+/// for a type it cannot (#790). Every driver exchanges values as text, so a column is a string,
+/// an integer, a Bool or a Float64; `String?` is the only nullable type, because a null scalar
+/// (`Int64?`) has no representation distinct from 0. Enums are decided by the caller.
+fn entity_column_llvm_type(ty: &Type) -> Option<&'static str> {
+    Some(match ty {
+        Type::String => "i8*",
+        Type::Nullable(inner) if matches!(**inner, Type::String) => "i8*",
+        Type::Bool => "i1",
+        Type::Float64 => "double",
+        Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64 | Type::UInt8 | Type::UInt16 | Type::UInt32 | Type::UInt64 => "i64",
+        _ => return None,
+    })
+}
+
+/// A field type as written in source, for entity diagnostics.
+fn entity_type_name(ty: &Type) -> String {
+    match ty {
+        Type::Named(n) => n.clone(),
+        Type::Generic { name, args } => format!("{name}<{}>", args.iter().map(entity_type_name).collect::<Vec<_>>().join(", ")),
+        Type::Array(inner) => format!("List<{}>", entity_type_name(inner)),
+        Type::Map(k, v) => format!("Map<{}, {}>", entity_type_name(k), entity_type_name(v)),
+        Type::Nullable(inner) => format!("{}?", entity_type_name(inner)),
+        other => format!("{other:?}"),
+    }
+}
+
 /// Entity shapes the ORM and schema generator cannot map, as (class, message) for the compiler to report.
 pub fn entity_inheritance_errors(decls: &[tinox_parser::Decl]) -> Vec<(String, String)> {
     let mut classes = HashMap::new();
     collect_classes(decls, &mut classes);
+    let mut name_enums = HashSet::new();
+    collect_name_enums(decls, &mut name_enums);
     let mut names: Vec<&&str> = classes.keys().collect();
     names.sort();
     names
@@ -2345,7 +2382,23 @@ pub fn entity_inheritance_errors(decls: &[tinox_parser::Decl]) -> Vec<(String, S
         .filter_map(|name| {
             let class = classes[*name];
             if !is_entity(class) { return None; }
-            entity_class_fields(class, &classes).err().map(|message| (class.name.clone(), message))
+            let fields = match entity_class_fields(class, &classes) {
+                Ok(fields) => fields,
+                Err(message) => return Some((class.name.clone(), message)),
+            };
+            // A field the ORM cannot bind used to be bound as its raw 64-bit slot: a Float64 or a
+            // String? stored its bit pattern / pointer as a number (Bugs 560, 561).
+            fields.iter().find_map(|f| {
+                let is_enum = matches!(&f.field_type, Type::Named(n) if name_enums.contains(n));
+                (!is_enum && entity_column_llvm_type(&f.field_type).is_none()).then(|| (
+                    class.name.clone(),
+                    format!(
+                        "@Entity field '{}' has type {}, which the ORM cannot store in a column; use String, String?, Bool, Float64, an integer type or a payload-free enum",
+                        f.name,
+                        entity_type_name(&f.field_type)
+                    ),
+                ))
+            })
         })
         .collect()
 }

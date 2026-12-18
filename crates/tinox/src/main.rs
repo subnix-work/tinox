@@ -4689,6 +4689,7 @@ fn generate_program(input_path: &str, opt: OptLevel, progress: bool) -> Result<(
                 is_generated: f.is_generated,
                 not_null: f.not_null,
                 field_llvm_type: f.field_llvm_type.clone(),
+                nullable: f.nullable,
                 enum_name: f.enum_name.clone(),
             }).collect(),
         })

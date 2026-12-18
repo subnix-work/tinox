@@ -28,6 +28,27 @@
 
 Verified with an independent `sqlite3` in `crates/tinox/tests/orm_query_contract.rs`.
 
+## Values and parameters (#790)
+
+- **Every value is a parameter.** String literals included: values never enter the SQL text, so quotes in a value
+  are data. Placeholders are `$n`; the MySQL and SQLite drivers rewrite them, and a placeholder may repeat.
+- **Column types.** An `@Entity` field must be `String`, `String?`, `Bool`, `Float64`, an integer type or a
+  payload-free enum; anything else (`Float32`, `Int64?`, a class, a list) is a compile error naming the field. A
+  `Float64` is written as round-trip decimal text and read back exactly (it used to be stored as its bit pattern).
+- **NULL versus empty.** A `String?` field holding `null` is written as SQL `NULL`, and a `NULL` column reads back as
+  `null`; `""` stays an empty string. A plain `String` field reads `NULL` as `""`. Comparing a field with the
+  `null` literal becomes `IS NULL` / `IS NOT NULL`. Equality on a `String?` field is NULL-aware
+  (`x.note == v` matches NULL rows when `v` is null), so `!` and `!=` keep their Tinox meaning.
+- **Literal matching.** `startsWith`/`endsWith`/`contains` match their argument literally: `%` and `_` are escaped
+  (`ESCAPE '!'`). Case sensitivity follows the database: PostgreSQL's `LIKE` is case-sensitive, SQLite's ignores
+  ASCII case, and MySQL follows the column collation.
+- **Several filters** are combined as whole predicates: `.filter(a).filter(b || c)` is `a AND (b OR c)`.
+- **Identifiers** (table and column names) are written unquoted, exactly as declared.
+- **Failures and transactions.** A failed statement throws `ORM query failed for table '<table>': <driver error>`
+  (`ORM save failed ...` for writes) after releasing its connection. Inside `@Transactional` the error rolls the
+  transaction back unless the method catches it. Covered on all three drivers by
+  `crates/tinox/tests/orm_binding_drivers.rs`.
+
 ## Typed contract (type checker, `tinox describe`, editors)
 
 The stub class `EntityQuery` can only say `Any`, because the compiler lowers `DB::of(Entity)` chains by shape. The type
