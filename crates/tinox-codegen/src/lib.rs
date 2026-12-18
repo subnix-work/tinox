@@ -3,7 +3,7 @@ pub mod target;
 
 pub use codegen::CodeGen;
 pub use codegen::ProductionFacts;
-pub use codegen::{TestArg, TestEntry};
+pub use codegen::test_runner::{TestArg, TestEntry, TEST_EXIT_FAILED, TEST_EXIT_INVALID_INDEX, TEST_EXIT_PASSED, TEST_INDEX_FLAG};
 pub use target::Target;
 pub use codegen::DiComponentInfo;
 pub use codegen::DiInjectField;

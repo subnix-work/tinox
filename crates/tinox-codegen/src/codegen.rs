@@ -4,6 +4,9 @@ pub mod bootstrap;
 pub mod lifecycle;
 #[path = "amqp091_adapter.rs"]
 mod amqp091_adapter;
+#[path = "test_runner.rs"]
+pub mod test_runner;
+pub use test_runner::{TestArg, TestEntry};
 use bootstrap::{BackgroundTask, Endpoint};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -339,26 +342,6 @@ struct DbgScope {
     line: u32,
 }
 
-/// Literal argument of a parameterized `@Case` (#547).
-#[derive(Debug, Clone)]
-pub enum TestArg {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Str(String),
-}
-
-/// One executable test: the method, its `@Case` arguments and the class's
-/// `@BeforeEach` / `@AfterEach` methods, in declaration order.
-#[derive(Debug, Clone)]
-pub struct TestEntry {
-    pub class: String,
-    pub method: String,
-    pub args: Vec<TestArg>,
-    pub before: Vec<String>,
-    pub after: Vec<String>,
-}
-
 pub struct CodeGen {
     request_validation_schema: String,
     ir: String,
@@ -395,6 +378,9 @@ pub struct CodeGen {
     /// synthesized helpers like `toString`/`toJson`/DI/ORM glue get no
     /// debug info, they have no single source line to point at).
     di_file_ids: HashMap<Arc<str>, u32>,
+    /// File of the function or method being emitted (stamped by `stamp_file_identity`), for
+    /// source locations in runtime messages such as a failed `assert` (#794).
+    source_file: Arc<str>,
     /// Accumulated `!N = ...` debug metadata definitions, appended at the
     /// end of the module in `into_ir()` (metadata may be forward-
     /// referenced in LLVM's textual IR, so definition order doesn't
@@ -759,6 +745,7 @@ impl CodeGen {
             temp_count: 0,
             lambda_counter: 0,
             di_file_ids: HashMap::new(),
+            source_file: Arc::from(tinox_parser::UNKNOWN_FILE),
             di_metadata: Vec::new(),
             di_next_id: 0,
             di_compile_unit_id: None,
@@ -1018,10 +1005,6 @@ impl CodeGen {
 
     pub fn set_error_map(&mut self, map: Vec<(String, i64)>) {
         self.error_map = map;
-    }
-
-    pub fn set_test_entries(&mut self, entries: Vec<TestEntry>) {
-        self.test_entries = entries;
     }
 
     /// Provide interface metadata from the type checker.
@@ -5865,7 +5848,7 @@ tr_done_{idx}:"#).unwrap();
         // their functions still get emitted as harmless unused IR -- only
         // this bootstrap step (deciding what `@tinox_main` becomes) needs
         // to defer to the test runner.
-        if !self.test_entries.is_empty() {
+        if self.is_test_build() {
             return;
         }
         if self.has_main {
@@ -6923,6 +6906,7 @@ tr_done_{idx}:"#).unwrap();
         let fn_attrs = if is_inline { " alwaysinline" } else { "" };
 
         let outer_vars = std::mem::take(&mut self.dbg_vars);
+        let outer_file = std::mem::replace(&mut self.source_file, f.file.clone());
         let dbg_params: Vec<DbgParam> = f.params.iter().map(|p| DbgParam {
             name: p.name.clone(),
             llvm_ty: self.type_to_llvm_inst(&p.param_type),
@@ -6981,6 +6965,7 @@ tr_done_{idx}:"#).unwrap();
         writeln!(&mut self.ir).unwrap();
         self.attach_dbg(body_start, dbg_scope, &dbg_params);
         self.dbg_vars = outer_vars;
+        self.source_file = outer_file;
 
         Ok(())
     }
@@ -7062,6 +7047,7 @@ tr_done_{idx}:"#).unwrap();
 
         let dbg_name = format!("{}.{}", class_name, method.name);
         let outer_vars = std::mem::take(&mut self.dbg_vars);
+        let outer_file = std::mem::replace(&mut self.source_file, method.file.clone());
         let mut dbg_params: Vec<DbgParam> = Vec::new();
         if !method.static_ {
             dbg_params.push(DbgParam { name: "self".into(), llvm_ty: "i64*".into(), ty: None, class: Some(class_name.to_string()) });
@@ -7135,6 +7121,7 @@ tr_done_{idx}:"#).unwrap();
         writeln!(&mut self.ir).unwrap();
         self.attach_dbg(body_start, dbg_scope, &dbg_params);
         self.dbg_vars = outer_vars;
+        self.source_file = outer_file;
         if synchronized {
             // LLVM labels and SSA values share the parameter namespace. Dots cannot
             // occur in Tinox identifiers, so keep every wrapper name under `sync.`.
@@ -9301,99 +9288,6 @@ tr_done_{idx}:"#).unwrap();
         writeln!(&mut self.ir, "  ret i8** {arr}").unwrap();
         writeln!(&mut self.ir, "}}").unwrap();
         writeln!(&mut self.ir).unwrap();
-    }
-
-    /// Dispatch one selected test per process, sharing compilation across the file.
-    fn emit_test_code(&mut self) {
-        if self.test_entries.is_empty() || self.has_main {
-            return;
-        }
-        let selector = self.make_string_const("--tinox-test-index");
-        let mut b = String::new();
-        writeln!(&mut b, "define i64 @tinox_main() {{").unwrap();
-        writeln!(&mut b, "  %index_slot = alloca i64").unwrap();
-        writeln!(&mut b, "  %argument = call i8* @tinox_cli_get_string(i8* {selector}, i8* null)").unwrap();
-        writeln!(&mut b, "  %parsed = call i32 @tinox_parse_int_checked(i8* %argument, i64* %index_slot)").unwrap();
-        writeln!(&mut b, "  %valid = icmp ne i32 %parsed, 0").unwrap();
-        writeln!(&mut b, "  br i1 %valid, label %dispatch, label %invalid").unwrap();
-        writeln!(&mut b, "dispatch:").unwrap();
-        writeln!(&mut b, "  %index = load i64, i64* %index_slot").unwrap();
-        writeln!(&mut b, "  switch i64 %index, label %invalid [").unwrap();
-        for index in 0..self.test_entries.len() {
-            writeln!(&mut b, "    i64 {index}, label %test{index}").unwrap();
-        }
-        writeln!(&mut b, "  ]").unwrap();
-        writeln!(&mut b, "invalid:").unwrap();
-        writeln!(&mut b, "  ret i64 2").unwrap();
-        let entries = self.test_entries.clone();
-        for (index, entry) in entries.iter().enumerate() {
-            let (class, method) = (&entry.class, &entry.method);
-            let n_fields = self.struct_layouts.get(class).map_or(0, Vec::len);
-            let byte_size = (n_fields * 8).max(8);
-            writeln!(&mut b, "test{index}:").unwrap();
-            writeln!(&mut b, "  %raw{index} = call i8* @tinox_alloc(i64 {byte_size})").unwrap();
-            writeln!(&mut b, "  %obj{index} = bitcast i8* %raw{index} to i64*").unwrap();
-            for fi in 0..n_fields {
-                writeln!(&mut b, "  %zi{index}_{fi} = getelementptr i64, i64* %obj{index}, i64 {fi}").unwrap();
-                writeln!(&mut b, "  store i64 0, i64* %zi{index}_{fi}").unwrap();
-            }
-            writeln!(&mut b, "  %code{index} = alloca i64").unwrap();
-            writeln!(&mut b, "  store i64 1, i64* %code{index}").unwrap();
-            // Setup: a throwing @BeforeEach skips the test body but not teardown.
-            for (h, hook) in entry.before.iter().enumerate() {
-                writeln!(&mut b, "  call void @{class}_{hook}(i64* %obj{index})").unwrap();
-                writeln!(&mut b, "  %be{index}_{h} = load i64, i64* @__tinox_err").unwrap();
-                writeln!(&mut b, "  %bad{index}_{h} = icmp ne i64 %be{index}_{h}, 0").unwrap();
-                writeln!(&mut b, "  br i1 %bad{index}_{h}, label %after{index}, label %next{index}_{h}").unwrap();
-                writeln!(&mut b, "next{index}_{h}:").unwrap();
-            }
-            let mut call_args = format!("i64* %obj{index}");
-            for arg in &entry.args {
-                match arg {
-                    TestArg::Int(v) => call_args.push_str(&format!(", i64 {v}")),
-                    TestArg::Float(v) => call_args.push_str(&format!(", double {:e}", v)),
-                    TestArg::Bool(v) => call_args.push_str(&format!(", i1 {}", if *v { 1 } else { 0 })),
-                    TestArg::Str(v) => {
-                        let c = self.make_string_const(v);
-                        call_args.push_str(&format!(", i8* {c}"));
-                    }
-                }
-            }
-            // @Test returns Bool (i1); widening its call ABI would read garbage.
-            writeln!(&mut b, "  %result{index} = call i1 @{class}_{method}({call_args})").unwrap();
-            writeln!(&mut b, "  %rcode{index} = select i1 %result{index}, i64 0, i64 1").unwrap();
-            writeln!(&mut b, "  store i64 %rcode{index}, i64* %code{index}").unwrap();
-            writeln!(&mut b, "  br label %after{index}").unwrap();
-            // Teardown always runs; the test's pending error is parked so the hook's own
-            // post-call error checks do not return early, then restored.
-            writeln!(&mut b, "after{index}:").unwrap();
-            writeln!(&mut b, "  %saved{index} = load i64, i64* @__tinox_err").unwrap();
-            writeln!(&mut b, "  store i64 0, i64* @__tinox_err").unwrap();
-            writeln!(&mut b, "  %hookfail{index} = alloca i64").unwrap();
-            writeln!(&mut b, "  store i64 0, i64* %hookfail{index}").unwrap();
-            for (h, hook) in entry.after.iter().enumerate() {
-                writeln!(&mut b, "  call void @{class}_{hook}(i64* %obj{index})").unwrap();
-                writeln!(&mut b, "  %ae{index}_{h} = load i64, i64* @__tinox_err").unwrap();
-                writeln!(&mut b, "  %af{index}_{h} = icmp ne i64 %ae{index}_{h}, 0").unwrap();
-                writeln!(&mut b, "  %av{index}_{h} = zext i1 %af{index}_{h} to i64").unwrap();
-                writeln!(&mut b, "  %ao{index}_{h} = load i64, i64* %hookfail{index}").unwrap();
-                writeln!(&mut b, "  %an{index}_{h} = or i64 %ao{index}_{h}, %av{index}_{h}").unwrap();
-                writeln!(&mut b, "  store i64 %an{index}_{h}, i64* %hookfail{index}").unwrap();
-                writeln!(&mut b, "  store i64 0, i64* @__tinox_err").unwrap();
-            }
-            writeln!(&mut b, "  %sf{index} = icmp ne i64 %saved{index}, 0").unwrap();
-            writeln!(&mut b, "  %sv{index} = zext i1 %sf{index} to i64").unwrap();
-            writeln!(&mut b, "  %hf{index} = load i64, i64* %hookfail{index}").unwrap();
-            writeln!(&mut b, "  %cd{index} = load i64, i64* %code{index}").unwrap();
-            writeln!(&mut b, "  %m1{index} = or i64 %sv{index}, %hf{index}").unwrap();
-            writeln!(&mut b, "  %m2{index} = or i64 %m1{index}, %cd{index}").unwrap();
-            writeln!(&mut b, "  %fail{index} = icmp ne i64 %m2{index}, 0").unwrap();
-            writeln!(&mut b, "  %final{index} = select i1 %fail{index}, i64 1, i64 0").unwrap();
-            writeln!(&mut b, "  ret i64 %final{index}").unwrap();
-        }
-        writeln!(&mut b, "}}\n").unwrap();
-        self.lambda_ir.push_str(&b);
-        self.has_main = true;
     }
 
     /// Alternative entry point `class Main { fnc main() -> Int32 { ... } }`
@@ -11576,7 +11470,18 @@ tr_done_{idx}:"#).unwrap();
                             let fail_bb = self.new_bb("assert_fail");
                             writeln!(&mut self.ir, "br i1 {}, label %{}, label %{}", cond, ok_bb, fail_bb).unwrap();
                             writeln!(&mut self.ir, "{}:", fail_bb).unwrap();
-                            let message = self.make_string_const("assertion failed");
+                            // The location survives into the test runner's report (#794).
+                            let message = if self.source_file.as_ref() == tinox_parser::UNKNOWN_FILE {
+                                "assertion failed".to_string()
+                            } else {
+                                format!(
+                                    "assertion failed at {}:{}:{}",
+                                    self.source_file,
+                                    expr.span.start.line,
+                                    expr.span.start.column.max(1)
+                                )
+                            };
+                            let message = self.make_string_const(&message);
                             writeln!(&mut self.ir, "call void @tinox_panic(i8* {})", message).unwrap();
                             writeln!(&mut self.ir, "unreachable").unwrap();
                             writeln!(&mut self.ir, "{}:", ok_bb).unwrap();

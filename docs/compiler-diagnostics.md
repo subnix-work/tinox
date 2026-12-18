@@ -66,12 +66,20 @@ and streams:
 | `test-discovered` | `file`, `class`, `method`, `description`, `line`, `column` (one-based position of the method) |
 | `test-started` | same as `test-discovered` |
 | `test-passed` | test fields plus `duration_ms`, `output` (captured stdout+stderr, last 64 KiB) |
-| `test-failed` | test fields plus `phase` (`compile` or `run`), `message`, `duration_ms`, and for `run` also `exit_code` and `output` |
+| `test-failed` | test fields plus `phase` (`compile` or `run`), `message`, `duration_ms`, and for `run` also `exit_code` and `output`; when a failed `assert` stopped the test, `failure_location` (`file`, `line`, `column` of the `assert` call) |
 | `test-collection-error` | `file` (or `null`), `message`: the file could not be parsed or checked |
 | `test-run-finished` | `total`, `passed`, `failed`, `collection_errors`, `listed_only`, `success` |
 
 Exit status is the same as in text mode (1 when anything failed or could not be
-collected). In `--list` mode a project with no tests succeeds.
+collected). In `--list` mode a project with no tests succeeds. Text and JSON are
+two renderings of the same runner events, so test identities, outcomes and
+counts always agree (`crates/tinox/tests/test_runner.rs`). A failed `assert`
+prints `PANIC: assertion failed at <file>:<line>:<column>` in both modes.
+
+Each test file is compiled once into one executable; every test then runs in
+its own process (`--tinox-test-index <n>`), so mutable statics and native
+global state never leak from one test into the next
+(`crates/tinox/tests/suite_compile_reuse.rs`).
 
 ## Diagnostic fields
 
