@@ -829,13 +829,26 @@ executorShutdown(pool, true)                        // true: run accepted jobs f
 - **No nested waits:** a job cannot submit to, or `await` a job of, its own executor (it would occupy workers while the
   awaited job waits in the queue). Both fail with an error. Waiting on a different executor or on a plain `spawn` is fine.
   An executor job cannot be `taskDetach`ed.
-- **Cancellation:** a job cancelled while it waits in the queue never starts (`Task cancelled`). `executorShutdown(pool,
+- **Cancellation:** a job cancelled while it waits in the queue never starts (`Task cancelled`). Its `await` (or the
+  owning scope) does not wait for a worker to reach it: the waiter takes it out of the queue and finishes it, even
+  when every worker is busy (#801). `executorShutdown(pool,
   false)` rejects waiting jobs (`executor shut down before the job started`) and cancels running ones cooperatively;
   `executorShutdown(pool, true)` drains the queue first. Both return after every worker has exited. A running job that
   never reaches a cancellation checkpoint keeps `executorShutdown(pool, false)` waiting, as for scopes.
 - **Worker reset:** after each job the worker clears the task scope, pending error, telemetry context and service
   state; queued job arguments are GC-rooted while they wait.
-- `executorStat(pool, n)`: 0 workers, 1 queued, 2 active, 3 completed, 4 rejected, 5 peak queue length, 6 submitted.
+- `executorStat(pool, n)`: 0 workers, 1 queued, 2 active, 3 completed, 4 rejected, 5 peak queue length, 6 submitted,
+  7 cancelled before they started. "Submitted" counts accepted jobs; "rejected" counts admission rejections (queue
+  full, shut down) and accepted jobs the shutdown rejected; "completed" counts jobs that ran, also when they were
+  cancelled while running. After shutdown, `submitted + admission rejections == completed + cancelled + rejected`.
+- **Limits together (#801):** plain `spawn` is bounded by `TINOX_MAX_TASKS` (rejected, not queued, unless
+  `TINOX_QUEUE_WAIT_MS` allows a bounded wait); executor jobs are bounded only by their executor's queue and do not
+  use the task budget. Supported nesting: a job may await a plain `spawn` task or a job of another executor; it may
+  not submit to or await its own executor (refused with an error, see above).
+- **Cross-executor cycles are not detected.** Executor A's only worker awaiting a job on B, whose job awaits a job
+  queued behind it on A, waits forever. Give such waits a deadline or cancel them: a `scope { taskSetDeadline(ms) }`
+  around the submission ends the cycle with `Task deadline exceeded` within the deadline, withdraws the queued job and
+  leaves both executors shut down cleanly (`tests/fixtures/task_admission`, MODE=cycle).
 - Up to 256 workers, queue 1 to 1,000,000, 64 live executors (finished ones are reclaimed).
 
 Measured against thread-per-task `spawn` (60,000 trivial jobs in batches of 256, 8 workers, same checksum, RSS about

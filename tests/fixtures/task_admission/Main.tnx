@@ -1,0 +1,183 @@
+// #801: task, queue and worker limits qualified together (MODE=combined) and a cross-executor wait
+// cycle resolved by a deadline (MODE=cycle). Run with TINOX_MAX_TASKS=4 and TINOX_QUEUE_WAIT_MS=0.
+import tinox.core.env
+import tinox.core.process
+import tinox.core.fs
+
+class Main
+{
+    fnc threads() -> Int64
+    {
+        return Fs::listDirectory("/proc/self/task").len()
+    }
+
+    fnc double(n: Int64) -> Int64
+    {
+        return n * 2
+    }
+
+    fnc spin() -> Int64
+    {
+        var n = 0
+        while (n < 100000)
+        {
+            taskCheckCancellation()
+            Process::sleep(5)
+            n = n + 1
+        }
+        return n
+    }
+
+    fnc hold(ms: Int64) -> Int64
+    {
+        Process::sleep(ms)
+        return ms
+    }
+
+    fnc waitActive(ex: Int64, count: Int64) -> Nothing
+    {
+        var guard = 0
+        while (executorStat(ex, 2) < count && guard < 2000)
+        {
+            Process::sleep(2)
+            guard = guard + 1
+        }
+    }
+
+    // Returns "ok", or the error text of the awaited task.
+    fnc outcome(t: Task<Int64>) -> String
+    {
+        try
+        {
+            await t
+            return "ok"
+        }
+        catch (e: String)
+        {
+            return e
+        }
+    }
+
+    fnc combined() -> Nothing
+    {
+        const baseline = Main::threads()
+
+        // 1. Exhaust the task budget (TINOX_MAX_TASKS=4): the fifth spawn is rejected, not queued.
+        var held: List<Task<Int64>> = []
+        var i = 0
+        while (i < 4)
+        {
+            held.push(spawn Main::hold(150))
+            i = i + 1
+        }
+        const over: Task<Int64> = spawn Main::double(1)
+        println("budget: " + Main::outcome(over))
+
+        // 2. Executor jobs do not use the task budget; the executor's own queue bounds them.
+        const ex: Int64 = executorCreate(2, 3)
+        const run1: Task<Int64> = spawn Main::spin() on ex
+        const run2: Task<Int64> = spawn Main::spin() on ex
+        Main::waitActive(ex, 2)
+        const q1: Task<Int64> = spawn Main::double(1) on ex
+        const q2: Task<Int64> = spawn Main::double(2) on ex
+        const q3: Task<Int64> = spawn Main::double(3) on ex
+        const full1: Task<Int64> = spawn Main::double(4) on ex
+        const full2: Task<Int64> = spawn Main::double(5) on ex
+        println("queue full: " + Main::outcome(full1) + " / " + Main::outcome(full2))
+
+        // 3. Cancelled while queued: never starts.
+        taskCancel(q2)
+        println("cancelled while queued: " + Main::outcome(q2))
+
+        // 4. Shutdown during running work: waiting jobs are rejected, running ones cancelled.
+        executorShutdown(ex, false)
+        const results = [Main::outcome(run1), Main::outcome(run2), Main::outcome(q1), Main::outcome(q3)]
+        println("after shutdown: " + results[0] + " | " + results[1] + " | " + results[2] + " | " + results[3])
+        const late: Task<Int64> = spawn Main::double(6) on ex
+        println("late: " + Main::outcome(late))
+
+        // 5. Reconcile: every submission is accounted for exactly once.
+        var completed = 0
+        var cancelled = 0
+        var rejected = 0
+        for r in [Main::outcome(run1), Main::outcome(run2), Main::outcome(q1), Main::outcome(q2), Main::outcome(q3), Main::outcome(full1), Main::outcome(full2), Main::outcome(late)]
+        {
+            if (r == "ok") { completed = completed + 1 }
+            if (r == "Task cancelled") { cancelled = cancelled + 1 }
+            if (r.startsWith("executor")) { rejected = rejected + 1 }
+        }
+        println("submitted 8 = completed " + completed.toString() + " + cancelled " + cancelled.toString() + " + rejected " + rejected.toString())
+        // executorStat: 6 counts accepted jobs; 4 counts admission rejections (queue full, shut down)
+        // and accepted jobs rejected by the shutdown; 7 counts jobs cancelled before they started.
+        const accepted = executorStat(ex, 6)
+        const statCompleted = executorStat(ex, 3)
+        const statRejected = executorStat(ex, 4)
+        const statCancelled = executorStat(ex, 7)
+        println("stat accepted=" + accepted.toString() + " completed=" + statCompleted.toString() + " cancelled=" + statCancelled.toString() + " rejected=" + statRejected.toString() + " active=" + executorStat(ex, 2).toString() + " queued=" + executorStat(ex, 1).toString())
+        // 3 admission rejections above: full1, full2 and late.
+        println("reconciled: " + (accepted + 3 == statCompleted + statCancelled + statRejected).toString())
+
+        // 6. The budget recovers once the held tasks finish, and every worker thread has exited.
+        for h in held
+        {
+            await h
+        }
+        const again: Task<Int64> = spawn Main::double(21)
+        println("budget recovered: " + (await again).toString())
+        var guard = 0
+        while (Main::threads() > baseline && guard < 500)
+        {
+            Process::sleep(2)
+            guard = guard + 1
+        }
+        println("threads back to baseline: " + (Main::threads() == baseline).toString())
+    }
+
+    fnc innerOnA(a: Int64) -> Int64
+    {
+        const t: Task<Int64> = spawn Main::double(1) on a
+        return await t
+    }
+
+    // Holds A's only worker while waiting for a job on B, which in turn waits for a job queued
+    // behind it on A: a cross-executor wait cycle that only the deadline can break.
+    fnc outerOnA(a: Int64, b: Int64) -> Int64
+    {
+        const t: Task<Int64> = spawn Main::innerOnA(a) on b
+        return await t
+    }
+
+    fnc cycle() -> Nothing
+    {
+        const a: Int64 = executorCreate(1, 4)
+        const b: Int64 = executorCreate(1, 4)
+        const start = now()
+        try
+        {
+            scope
+            {
+                taskSetDeadline(300)
+                const t: Task<Int64> = spawn Main::outerOnA(a, b) on a
+                await t
+            }
+            println("cycle: completed")
+        }
+        catch (e: String)
+        {
+            println("cycle: " + e)
+        }
+        const ms = now() - start
+        println("bounded: " + (ms < 3000).toString())
+        executorShutdown(a, false)
+        executorShutdown(b, false)
+        println("executors shut down: active=" + (executorStat(a, 2) + executorStat(b, 2)).toString())
+    }
+
+    fnc main() -> Int32
+    {
+        const mode = Env::getVar("MODE")
+        if (mode == "combined") { Main::combined() }
+        if (mode == "cycle") { Main::cycle() }
+        return 0
+    }
+}
