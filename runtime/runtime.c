@@ -1228,6 +1228,35 @@ void tinox_free(void* ptr) {
 static void tinox_gc_register_thread_roots(void);
 static void tinox_gc_unregister_thread_roots(void);
 
+// ---- Memory boundary (#804) ----
+// Task, executor and service code reaches collector-managed memory and thread registration only
+// through these operations; it never tests TINOX_LOCAL_GC / TINOX_NO_GC itself. Each operation maps
+// onto the collector selected at build time (Tinox GC, Boehm, or the TINOX_NO_GC instrumentation
+// build, where memory is never reclaimed). Contract: docs/runtime-memory-boundary.md.
+//   tinox_mem_init           once, first thing in main, before any allocation on the main thread
+//   tinox_mem_thread_enter   first thing on a runtime-created thread that runs Tinox code
+//   tinox_mem_thread_exit    last thing on that thread, after its final Tinox allocation
+//   tinox_mem_alloc[_atomic] traced / pointer-free collector memory, zero-initialized
+//   tinox_mem_collect        a full collection (a no-op without a collector)
+//   tinox_mem_collector      "tinox", "boehm" or "none"
+// Threads are created with pthread_create, which every collector configuration redirects to its
+// registering variant; foreign threads use the public tinox_thread_attach/detach instead.
+static void tinox_mem_init(void);
+static inline void tinox_mem_thread_enter(void) { tinox_gc_register_thread_roots(); }
+static inline void tinox_mem_thread_exit(void) { tinox_gc_unregister_thread_roots(); }
+static inline void* tinox_mem_alloc(size_t n) { return GC_malloc(n); }
+static inline void* tinox_mem_alloc_atomic(size_t n) { return GC_malloc_atomic(n); }
+static inline void tinox_mem_collect(void) { GC_gcollect(); }
+static inline const char* tinox_mem_collector(void) {
+#if defined(TINOX_LOCAL_GC)
+    return "tinox";
+#elif defined(TINOX_NO_GC)
+    return "none";
+#else
+    return "boehm";
+#endif
+}
+
 // Print functions
 void tinox_print_int(int64_t val) {
     printf("%ld", val);
@@ -3144,7 +3173,7 @@ typedef struct {
 
 static void* tinox_spawn_trampoline(void* raw) {
     TinoxSpawnTrampolineArgs* t = raw;
-    tinox_gc_register_thread_roots();
+    tinox_mem_thread_enter();
     if (telemetry_enabled) telemetry_context = t->telemetry;
     mdc_current = t->mdc;
     int64_t span_token = telemetry_enter("task", NULL, NULL, 1);
@@ -3175,7 +3204,7 @@ static void* tinox_spawn_trampoline(void* raw) {
     pthread_mutex_unlock(&task->mu);
     task_frame_scope = task_scope = NULL;
     current_task = NULL;
-    tinox_gc_unregister_thread_roots();
+    tinox_mem_thread_exit();
     if (task->budgeted) tinox_budget_release(&g_active_tasks);
     return ret;
 }
@@ -3282,7 +3311,7 @@ static void* executor_worker(void* raw) {
     TinoxExecutor* ex = wa->ex;
     int64_t index = wa->index;
     free(wa);
-    tinox_gc_register_thread_roots();
+    tinox_mem_thread_enter();
     current_executor_id = ex->id;
     for (;;) {
         pthread_mutex_lock(&ex->mu);
@@ -3311,7 +3340,7 @@ static void* executor_worker(void* raw) {
             pthread_mutex_unlock(&job.task->mu);
         }
     }
-    tinox_gc_unregister_thread_roots();
+    tinox_mem_thread_exit();
     return NULL;
 }
 // Creates an executor with `workers` reusable threads and room for `queue` waiting jobs; returns its handle.
@@ -3744,7 +3773,7 @@ static void* service_watchdog(void* unused) {
 }
 static void* service_coordinator(void* unused) {
     (void)unused;
-    tinox_gc_register_thread_roots();
+    tinox_mem_thread_enter();
     task_ensure_scope();
     while (!atomic_load(&service_health_stop)) {
         struct pollfd pfd = { .fd = service_pipe[0], .events = POLLIN };
@@ -3784,7 +3813,7 @@ static void* service_coordinator(void* unused) {
         atomic_store(&service_state, ready ? SERVICE_READY : (atomic_load(&service_ready_at) ? SERVICE_UNREADY : SERVICE_STARTING));
     }
     task_close_scope(task_frame_scope, 0, 1);
-    tinox_gc_unregister_thread_roots();
+    tinox_mem_thread_exit();
     return NULL;
 }
 void tinox_service_begin(int64_t expected, int64_t startup_ms, int64_t shutdown_ms) {
@@ -7646,7 +7675,7 @@ double randomFloat(void) {
 }
 
 void gcCollect(void) {
-    GC_gcollect();
+    tinox_mem_collect();
 }
 
 int64_t memoryUsage(void) {
@@ -18799,13 +18828,17 @@ void tinox_thread_detach(void) {
 #endif
 }
 
-int main(int argc, char** argv) {
+static void tinox_mem_init(void) {
     GC_INIT();
 #if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
     // Lets foreign threads join the collector via tinox_thread_attach().
     GC_allow_register_threads();
 #endif
     tinox_gc_register_thread_roots();
+}
+
+int main(int argc, char** argv) {
+    tinox_mem_init();
     // Issue #224: conn_close() now calls shutdown(fd, SHUT_RDWR) on every
     // connection teardown (not just tinox_HttpServer_listen's epoll loop,
     // which already set this individually) to unblock a concurrent
