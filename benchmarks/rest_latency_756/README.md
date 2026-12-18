@@ -1,5 +1,11 @@
 # REST/PostgreSQL latency (issue #756)
 
+See [the follow-up study](ROUND_TRIPS.md) for paired Docker runs with the original
+10 + 20 second workload, per-operation samples and checks of the SQL query count.
+The results below describe the earlier service at `033883b9`.
+
+## Initial study
+
 Three changes found by profiling the request path of a CRUD service (`service/`: `@Blocking(10, 1000)` routes, Tinox ORM,
 PostgreSQL, pool of 10) under a closed-loop mixed load. Conclusions are limited to this workload and machine.
 
@@ -35,7 +41,7 @@ cd benchmarks/rest_latency_756/service      # set [database] url in tinox.toml; 
 PGURL=postgresql://bench:bench@127.0.0.1:5432/bench python3 ../loadgen_crud.py /tmp/svc --workers 5 --runs 6 --json out.json
 ```
 
-Build the "before" binary with the `origin/develop` compiler and compare. Raw per-run rows are in `results/`.
+Use the historical controller at `033883b9` for both builds and the compiler at `5739b893` for the reference. Raw per-run rows are in `results/`.
 
 ## Five clients (median of 6 runs, min–max in brackets)
 

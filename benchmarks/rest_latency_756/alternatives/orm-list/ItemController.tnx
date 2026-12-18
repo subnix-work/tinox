@@ -1,0 +1,89 @@
+import tinox.core.http_server
+import tinox.core.json
+import tinox.core.db
+import Item
+
+// Every route talks to Postgres synchronously, so each one runs on a bounded
+// worker pool (@Blocking) sized like the other frameworks' connection pool (10).
+@ApplicationComponent
+class ItemController
+{
+    @GET
+    @Path("/api/items")
+    @Blocking(10, 1000)
+    @Produces("application/json")
+    fn list(@HttpContext ctx: HttpContext) -> HttpContext
+    {
+        const items: List<Item> = DB::of(Item).orderBy(i => i.id).list()
+        ctx.response.json(Json::serialize(items))
+        return ctx
+    }
+
+    @GET
+    @Path("/api/items/:id")
+    @Blocking(10, 1000)
+    @Produces("application/json")
+    fn get(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        // A primary key yields zero or one row. An empty list distinguishes
+        // a missing row from a stored id of zero without another query.
+        const items: List<Item> = DB::of(Item).filter(i => i.id == id).list()
+        if (items.len() == 0) {
+            ctx.response.status(404).text("")
+            return ctx
+        }
+        ctx.response.json(Json::serialize(items[0]))
+        return ctx
+    }
+
+    @POST
+    @Path("/api/items")
+    @Blocking(10, 1000)
+    @Consumes("application/json")
+    @Produces("application/json")
+    fn create(@PostParam input: Item, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        input.id = 0
+        const saved: Item = DB::of(Item).save(input)
+        ctx.response.status(201).json(Json::serialize(saved))
+        return ctx
+    }
+
+    @PUT
+    @Path("/api/items/:id")
+    @Blocking(10, 1000)
+    @Consumes("application/json")
+    @Produces("application/json")
+    fn update(@PathParam id: Int64, @PostParam input: Item, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        // Test existence and apply the write atomically. Use bound values
+        // and the path id even when the JSON body supplies a different id.
+        const rows: List<Map<String, String>> = DB::raw(
+            "UPDATE items SET name=$1, description=$2, price_cents=$3, stock=$4 WHERE id=$5 RETURNING id",
+            [input.name, input.description, input.priceCents.toString(), input.stock.toString(), id.toString()]
+        )
+        if (rows.len() == 0) {
+            ctx.response.status(404).text("")
+            return ctx
+        }
+        input.id = id
+        ctx.response.json(Json::serialize(input))
+        return ctx
+    }
+
+    @DELETE
+    @Path("/api/items/:id")
+    @Blocking(10, 1000)
+    fn remove(@PathParam id: Int64, @HttpContext ctx: HttpContext) -> HttpContext
+    {
+        const rows: List<Map<String, String>> = DB::raw(
+            "DELETE FROM items WHERE id=$1 RETURNING id", [id.toString()]
+        )
+        if (rows.len() == 0) {
+            ctx.response.status(404).text("")
+            return ctx
+        }
+        ctx.response.status(204).text("")
+        return ctx
+    }
+}

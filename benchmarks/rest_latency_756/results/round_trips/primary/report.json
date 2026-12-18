@@ -1,0 +1,299 @@
+{
+  "base": "219ef1cab66a3211a38e9e02f4f9d100a6260409",
+  "kernel": "7.3.8-arch1-1",
+  "machine": "x86_64",
+  "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
+  "cpus": 32,
+  "docker": "29.10.2",
+  "postgres": "postgres@sha256:a63c1ea3f6a3a5a1621f97d2aba3b30faecfab4224c1b0000cc85ced57bb1939",
+  "compiler": "tinox 2.9.11",
+  "images": {
+    "before": {
+      "executable_bytes": 526640,
+      "image_bytes": 15856332,
+      "files": {
+        "Dockerfile": "93ef8797e4c662711e7d8bef14ec88f7e6ba7f6c2209e2b47bafae8bedc199bd",
+        "app": "ec546e4431d3bd4a1c2753fdaccd9e56cc3c491322b05f29fd5cb164f8a08b6c",
+        "ld-linux-x86-64.so.2": "2dcb0d5e2c3809af1b4dc9ed311d67d6d6541ace2519b36434797d2f20c14cb5",
+        "libbrotlicommon.so.1": "98826693f4a8c563890f89ed04ab255d871948e07eabf314d10f79c895e0f03c",
+        "libbrotlidec.so.1": "380ec042c35705a2dbfcb3e0ed392ce7e1262d62b7e626252cd8bce4adad43f2",
+        "libbrotlienc.so.1": "036fd3cac00bc8a28de8b9e01380a8872e034203b81222ee3c4f92510593805f",
+        "libc.so.6": "79e49ff45c40ad03f95b220a70eb80acf61f04b230711f8a94cec2db0dfe7b13",
+        "libcom_err.so.2": "67ed8a11c44542ffdbaa04b3521f48729afddf936568632b6aa9d04c595316cd",
+        "libcrypto.so.4": "18054ceab01fb11f262db5581812fb05869343b1ef7725e101960fd15d145c6f",
+        "libgssapi_krb5.so.2": "2ed8479f7a3dc219b9d362e5e2a40b54578a1272809e74e1cc1941dfcbe1b82e",
+        "libk5crypto.so.3": "05e43f1ab830827afe46effb2c994436238a5dfc2935599f5eb609168c5083a2",
+        "libkeyutils.so.1": "a82e692581b6215475c03538fa4b25681b5c71e8554c67afa7e34074b968b0d7",
+        "libkrb5.so.3": "c568bc0f0b96ec094a910475a8230d10a8b0bab3f2a50c3a0b9975ff8688ed0b",
+        "libkrb5support.so.0": "85c806c05f4b5784f59cbc5977e26ebf5bf3b0ef89c1f3c1b95762b427f8ed79",
+        "liblber.so.2": "e84e5d220048d1762dd8ec09ef4c9c25236fee97be1e811cdbfb724c25ca8569",
+        "libldap.so.2": "473742e8ae833e8b22de6487f4253eb6c98b55378b5b4f12f5f402da7d1a5eb0",
+        "libm.so.6": "c4ffbff821afaa0fdf871390db8b4e7dfed32a3f35b4fb5f66855009476971e8",
+        "libpq.so.5": "382014fb5eb3421e7f4a4d975c680329559e62472008bd2d2d522fc85b049553",
+        "libresolv.so.2": "24d28958e4747427be51efe2b9e72724f09cfa032727efe1d8d3387ed30b80e7",
+        "libsasl2.so.3": "8c30e2d448c34ce5bc0bb46e870a6ff5692e87d71a5ff4a6b6c322e4412c70dd",
+        "libssl.so.4": "1d067af69a8575cc12651cffc46c722cfe785fb121367f9645a794e5daf0a6c3",
+        "libz.so.1": "c2c5f54b3ec754b47e843ca661ada7448d73a33d7fa241f342550f1ed87c7f82",
+        "libzstd.so.1": "a93dbe27817aef15efc5c75599234174a77b1897b1ecd60500cd5f205c54232e"
+      },
+      "lock": "dependencies:\n- group: tinox.core\n  artifactId: db\n  version: 1.2.14\n  url: https://central.tinox-lang.de/api/v1/tinox.core/db/1.2.14\n  sha256: bdacf2de38225b330963a2b374824dbd3a2eb9cb66c0b7a3dd92a262aeecfea8\n- group: tinox.core\n  artifactId: http_server\n  version: 1.2.15\n  url: https://central.tinox-lang.de/api/v1/tinox.core/http_server/1.2.15\n  sha256: 433abb45ac24bdf36e92b130e0020db65bbd9251b8ae41bebc1e9adf51a26c68\n- group: tinox.core\n  artifactId: json\n  version: 1.1.13\n  url: https://central.tinox-lang.de/api/v1/tinox.core/json/1.1.13\n  sha256: 09247778bd92fc5ce24d77c446211155a5cceac347dbf34f50c1504820446d53\n"
+    },
+    "after": {
+      "executable_bytes": 526632,
+      "image_bytes": 15856324,
+      "files": {
+        "Dockerfile": "93ef8797e4c662711e7d8bef14ec88f7e6ba7f6c2209e2b47bafae8bedc199bd",
+        "app": "810187db6460e7bb8c29d4758f77ffc189f2fb94cb43e402cacd6052ea74726b",
+        "ld-linux-x86-64.so.2": "2dcb0d5e2c3809af1b4dc9ed311d67d6d6541ace2519b36434797d2f20c14cb5",
+        "libbrotlicommon.so.1": "98826693f4a8c563890f89ed04ab255d871948e07eabf314d10f79c895e0f03c",
+        "libbrotlidec.so.1": "380ec042c35705a2dbfcb3e0ed392ce7e1262d62b7e626252cd8bce4adad43f2",
+        "libbrotlienc.so.1": "036fd3cac00bc8a28de8b9e01380a8872e034203b81222ee3c4f92510593805f",
+        "libc.so.6": "79e49ff45c40ad03f95b220a70eb80acf61f04b230711f8a94cec2db0dfe7b13",
+        "libcom_err.so.2": "67ed8a11c44542ffdbaa04b3521f48729afddf936568632b6aa9d04c595316cd",
+        "libcrypto.so.4": "18054ceab01fb11f262db5581812fb05869343b1ef7725e101960fd15d145c6f",
+        "libgssapi_krb5.so.2": "2ed8479f7a3dc219b9d362e5e2a40b54578a1272809e74e1cc1941dfcbe1b82e",
+        "libk5crypto.so.3": "05e43f1ab830827afe46effb2c994436238a5dfc2935599f5eb609168c5083a2",
+        "libkeyutils.so.1": "a82e692581b6215475c03538fa4b25681b5c71e8554c67afa7e34074b968b0d7",
+        "libkrb5.so.3": "c568bc0f0b96ec094a910475a8230d10a8b0bab3f2a50c3a0b9975ff8688ed0b",
+        "libkrb5support.so.0": "85c806c05f4b5784f59cbc5977e26ebf5bf3b0ef89c1f3c1b95762b427f8ed79",
+        "liblber.so.2": "e84e5d220048d1762dd8ec09ef4c9c25236fee97be1e811cdbfb724c25ca8569",
+        "libldap.so.2": "473742e8ae833e8b22de6487f4253eb6c98b55378b5b4f12f5f402da7d1a5eb0",
+        "libm.so.6": "c4ffbff821afaa0fdf871390db8b4e7dfed32a3f35b4fb5f66855009476971e8",
+        "libpq.so.5": "382014fb5eb3421e7f4a4d975c680329559e62472008bd2d2d522fc85b049553",
+        "libresolv.so.2": "24d28958e4747427be51efe2b9e72724f09cfa032727efe1d8d3387ed30b80e7",
+        "libsasl2.so.3": "8c30e2d448c34ce5bc0bb46e870a6ff5692e87d71a5ff4a6b6c322e4412c70dd",
+        "libssl.so.4": "1d067af69a8575cc12651cffc46c722cfe785fb121367f9645a794e5daf0a6c3",
+        "libz.so.1": "c2c5f54b3ec754b47e843ca661ada7448d73a33d7fa241f342550f1ed87c7f82",
+        "libzstd.so.1": "a93dbe27817aef15efc5c75599234174a77b1897b1ecd60500cd5f205c54232e"
+      },
+      "lock": "dependencies:\n- group: tinox.core\n  artifactId: db\n  version: 1.2.14\n  url: https://central.tinox-lang.de/api/v1/tinox.core/db/1.2.14\n  sha256: bdacf2de38225b330963a2b374824dbd3a2eb9cb66c0b7a3dd92a262aeecfea8\n- group: tinox.core\n  artifactId: http_server\n  version: 1.2.15\n  url: https://central.tinox-lang.de/api/v1/tinox.core/http_server/1.2.15\n  sha256: 433abb45ac24bdf36e92b130e0020db65bbd9251b8ae41bebc1e9adf51a26c68\n- group: tinox.core\n  artifactId: json\n  version: 1.1.13\n  url: https://central.tinox-lang.de/api/v1/tinox.core/json/1.1.13\n  sha256: 09247778bd92fc5ce24d77c446211155a5cceac347dbf34f50c1504820446d53\n"
+    }
+  },
+  "runs": [
+    {
+      "tag": "before-5-0",
+      "clients": 5,
+      "cold": {
+        "requests": 30123,
+        "errors": 0,
+        "elapsed_s": 10.005028173000028,
+        "error_samples": [],
+        "throughput_rps": 3010.8,
+        "p50_ms": 0.232,
+        "p95_ms": 3.641,
+        "p99_ms": 4.438,
+        "cpu_ms_req": 0.046476114596819704,
+        "peak_rss_mib": 58.9609375
+      },
+      "steady": {
+        "requests": 59756,
+        "errors": 0,
+        "elapsed_s": 20.007240869999805,
+        "error_samples": [],
+        "throughput_rps": 2986.7,
+        "p50_ms": 0.258,
+        "p95_ms": 3.673,
+        "p99_ms": 4.234,
+        "cpu_ms_req": 0.05806948256242051,
+        "peak_rss_mib": 90.3515625
+      }
+    },
+    {
+      "tag": "after-5-0",
+      "clients": 5,
+      "cold": {
+        "requests": 30284,
+        "errors": 0,
+        "elapsed_s": 10.004174492998573,
+        "error_samples": [],
+        "throughput_rps": 3027.1,
+        "p50_ms": 0.214,
+        "p95_ms": 3.601,
+        "p99_ms": 4.512,
+        "cpu_ms_req": 0.04589882446176199,
+        "peak_rss_mib": 57.75390625
+      },
+      "steady": {
+        "requests": 56134,
+        "errors": 0,
+        "elapsed_s": 20.006146022002213,
+        "error_samples": [],
+        "throughput_rps": 2805.8,
+        "p50_ms": 0.247,
+        "p95_ms": 3.843,
+        "p99_ms": 8.259,
+        "cpu_ms_req": 0.0600349164499234,
+        "peak_rss_mib": 102.4765625
+      }
+    },
+    {
+      "tag": "after-5-1",
+      "clients": 5,
+      "cold": {
+        "requests": 30432,
+        "errors": 0,
+        "elapsed_s": 10.004417666998052,
+        "error_samples": [],
+        "throughput_rps": 3041.9,
+        "p50_ms": 0.186,
+        "p95_ms": 3.738,
+        "p99_ms": 4.07,
+        "cpu_ms_req": 0.040417981072555204,
+        "peak_rss_mib": 58.18359375
+      },
+      "steady": {
+        "requests": 60474,
+        "errors": 0,
+        "elapsed_s": 20.007710199999565,
+        "error_samples": [],
+        "throughput_rps": 3022.5,
+        "p50_ms": 0.235,
+        "p95_ms": 3.584,
+        "p99_ms": 3.854,
+        "cpu_ms_req": 0.05754539140787777,
+        "peak_rss_mib": 109.41015625
+      }
+    },
+    {
+      "tag": "before-5-1",
+      "clients": 5,
+      "cold": {
+        "requests": 27093,
+        "errors": 0,
+        "elapsed_s": 10.004196861998935,
+        "error_samples": [],
+        "throughput_rps": 2708.2,
+        "p50_ms": 0.253,
+        "p95_ms": 5.816,
+        "p99_ms": 9.103,
+        "cpu_ms_req": 0.04982836895138965,
+        "peak_rss_mib": 53.70703125
+      },
+      "steady": {
+        "requests": 59238,
+        "errors": 0,
+        "elapsed_s": 20.00717997099855,
+        "error_samples": [],
+        "throughput_rps": 2960.8,
+        "p50_ms": 0.268,
+        "p95_ms": 3.666,
+        "p99_ms": 5.237,
+        "cpu_ms_req": 0.057733211789729566,
+        "peak_rss_mib": 89.85546875
+      }
+    },
+    {
+      "tag": "before-5-2",
+      "clients": 5,
+      "cold": {
+        "requests": 31342,
+        "errors": 0,
+        "elapsed_s": 10.004800882998097,
+        "error_samples": [],
+        "throughput_rps": 3132.7,
+        "p50_ms": 0.207,
+        "p95_ms": 3.589,
+        "p99_ms": 3.769,
+        "cpu_ms_req": 0.04339225320655988,
+        "peak_rss_mib": 55.60546875
+      },
+      "steady": {
+        "requests": 60130,
+        "errors": 0,
+        "elapsed_s": 20.00694506400032,
+        "error_samples": [],
+        "throughput_rps": 3005.5,
+        "p50_ms": 0.229,
+        "p95_ms": 3.617,
+        "p99_ms": 5.646,
+        "cpu_ms_req": 0.05471478463329454,
+        "peak_rss_mib": 97.765625
+      }
+    },
+    {
+      "tag": "after-5-2",
+      "clients": 5,
+      "cold": {
+        "requests": 30708,
+        "errors": 0,
+        "elapsed_s": 10.003201256993634,
+        "error_samples": [],
+        "throughput_rps": 3069.8,
+        "p50_ms": 0.195,
+        "p95_ms": 3.626,
+        "p99_ms": 3.848,
+        "cpu_ms_req": 0.0420085971082454,
+        "peak_rss_mib": 55.97265625
+      },
+      "steady": {
+        "requests": 55612,
+        "errors": 0,
+        "elapsed_s": 20.00721155100473,
+        "error_samples": [],
+        "throughput_rps": 2779.6,
+        "p50_ms": 0.225,
+        "p95_ms": 3.795,
+        "p99_ms": 8.575,
+        "cpu_ms_req": 0.055743364741422725,
+        "peak_rss_mib": 104.1796875
+      }
+    },
+    {
+      "tag": "after-5-3",
+      "clients": 5,
+      "cold": {
+        "requests": 30875,
+        "errors": 0,
+        "elapsed_s": 10.003974129998824,
+        "error_samples": [],
+        "throughput_rps": 3086.3,
+        "p50_ms": 0.166,
+        "p95_ms": 3.595,
+        "p99_ms": 3.704,
+        "cpu_ms_req": 0.038866396761133605,
+        "peak_rss_mib": 61.36328125
+      },
+      "steady": {
+        "requests": 60104,
+        "errors": 0,
+        "elapsed_s": 20.006384879001416,
+        "error_samples": [],
+        "throughput_rps": 3004.2,
+        "p50_ms": 0.201,
+        "p95_ms": 3.649,
+        "p99_ms": 5.682,
+        "cpu_ms_req": 0.05490483162518302,
+        "peak_rss_mib": 112.109375
+      }
+    },
+    {
+      "tag": "before-5-3",
+      "clients": 5,
+      "cold": {
+        "requests": 30818,
+        "errors": 0,
+        "elapsed_s": 10.004565976996673,
+        "error_samples": [],
+        "throughput_rps": 3080.4,
+        "p50_ms": 0.202,
+        "p95_ms": 3.692,
+        "p99_ms": 4.024,
+        "cpu_ms_req": 0.04250762541371925,
+        "peak_rss_mib": 57.53515625
+      },
+      "steady": {
+        "requests": 59608,
+        "errors": 0,
+        "elapsed_s": 20.007792697004334,
+        "error_samples": [],
+        "throughput_rps": 2979.2,
+        "p50_ms": 0.264,
+        "p95_ms": 3.618,
+        "p99_ms": 4.45,
+        "cpu_ms_req": 0.05821366259562476,
+        "peak_rss_mib": 88.296875
+      }
+    }
+  ],
+  "settings": "PostgreSQL 17.11 (Debian 17.11-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit|on|on"
+}

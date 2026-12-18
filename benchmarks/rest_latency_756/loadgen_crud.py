@@ -38,26 +38,58 @@ def client(stop_at, seed, lat, errs):
         t = time.perf_counter()
         try:
             s, data = req(c, m, p, b)
-            if s not in ok: errs.append(f"{m} {p} -> {s}")
+            if s not in ok:
+                # The request is generated test data. Preserve enough detail to
+                # distinguish a protocol rejection from a handler error (#848).
+                errs.append(f"{m} {p} -> {s}, payload={b!r}, response={data[:200]!r}")
             elif op == "post": mine.append(json.loads(data)["id"])
         except Exception as e:
             errs.append(f"{m} {p}: {e}"); c.close(); c = http.client.HTTPConnection(HOST, PORT, timeout=20)
-        lat.append((time.perf_counter() - t) * 1000)
+        lat.append((op, round((time.perf_counter() - t) * 1000000)))
     c.close()
 
 def proc(stop_at, seed, n, q):
     lat, errs = [], []
+    # Each process owns its client threads. A worker crash must invalidate the run.
+    failures = []
+    threading.excepthook = lambda args: failures.append(args.exc_value)
     ts = [threading.Thread(target=client, args=(stop_at, seed * 100 + i, lat, errs)) for i in range(n)]
-    [t.start() for t in ts]; [t.join() for t in ts]
+    for thread in ts:
+        thread.start()
+    for thread in ts:
+        thread.join()
+    if failures:
+        raise RuntimeError("load generator thread failed") from failures[0]
     q.put((lat, errs[:10], len(errs)))
 
-def load(seconds, workers, seed):
+def load(seconds, workers, seed, samples=None):
     procs = min(16, workers); per = max(1, workers // procs); q = mp.Queue(); stop_at = time.perf_counter() + seconds
-    ps = [mp.Process(target=proc, args=(stop_at, seed * 10 + i, per, q)) for i in range(procs)]
-    t0 = time.perf_counter(); [p.start() for p in ps]; res = [q.get() for _ in ps]; [p.join() for p in ps]
-    el = time.perf_counter() - t0; lat = sorted(x for r in res for x in r[0]); n = len(lat)
-    pct = lambda f: round(lat[min(n - 1, int(n * f))], 3)
-    return {"requests": n, "errors": sum(r[2] for r in res), "throughput_rps": round(n / el, 1), "p50_ms": pct(.5), "p95_ms": pct(.95), "p99_ms": pct(.99)}
+    ps = [mp.Process(target=proc, args=(stop_at, seed * 10 + i, per + int(i < workers % procs), q))
+          for i in range(procs)]
+    t0 = time.perf_counter()
+    for p in ps:
+        p.start()
+    try:
+        res = [q.get(timeout=seconds + 30) for _ in ps]
+    finally:
+        for p in ps:
+            p.join(2)
+            if p.is_alive():
+                p.kill()
+                p.join()
+    if any(p.exitcode for p in ps):
+        raise RuntimeError("load generator worker failed")
+    el = time.perf_counter() - t0
+    lat = sorted(us for r in res for _, us in r[0])
+    if samples is not None:
+        for r in res:
+            for op, us in r[0]:
+                samples.setdefault(op, []).append(us)
+    n = len(lat)
+    pct = lambda f: lat[min(n - 1, int(n * f))] / 1000
+    return {"requests": n, "errors": sum(r[2] for r in res), "elapsed_s": el,
+            "error_samples": [e for r in res for e in r[1]][:10],
+            "throughput_rps": round(n / el, 1), "p50_ms": pct(.5), "p95_ms": pct(.95), "p99_ms": pct(.99)}
 
 def cpu_s(pid):
     f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
