@@ -129,13 +129,13 @@ int64_t gcroots_attached(int64_t seed, int64_t n, int64_t use_tls) {
 // malloc'd memory, 1 XOR-hidden pointers, 2 a shared library's global, 3 nowhere = control,
 // 4 the executable's TLS, 5 a shared library's TLS) and reports "<retained> <intact>":
 // retained = objects the collection kept live (gcStat 9, the bytes kept by the last collection,
-// so other frees between the two measurements can lower it by an object or two); intact = how
-// many survive a further collection and scrub with their pattern, -1 when fewer than half were
-// retained, because then the objects may already be freed and must not be read. A conservative
-// collector may keep a stray object alive through a stale register or stack word, so one object
-// proves nothing; 16 make the split clear. gc_roots.rs: rooted = all intact, not rooted = fewer
-// than half retained, anything else = objects of a rooted location were lost. The stash for kinds 0-3 runs in a task whose thread then exits, so no
-// register or stack copy of the pointers outlives it.
+// so other frees between the two measurements can lower it); intact = for a location the fixture
+// can read back (2, 4, 5), how many objects survive a further collection and scrub with their
+// pattern, else -1. A conservative collector may keep a stray object alive through a stale
+// register or stack word, so one object proves nothing; 16 make the split clear. gc_roots.rs:
+// rooted = all 16 intact; for unreadable locations not rooted = fewer than half retained.
+// The stash for kinds 0-3 runs on a thread that is joined before the
+// measurement (gcroots_stash_joined), so no register or stack copy of the pointers outlives it.
 
 // Volatile: the probes only write these, and the stores must not be optimized away.
 static void* volatile* volatile malloc_box;
@@ -176,11 +176,13 @@ static int64_t intact(int64_t kind) {
     return n;
 }
 
-// For a location the collector rooted (most objects retained), collect and scrub once more and
-// check the objects; a premature free shows up as lost data or a crash. -1 = not rooted, so the
-// objects may already be freed and must not be read.
+// Locations the fixture can read back (kinds 2, 4, 5) are checked directly: collect and scrub once
+// more, then count intact objects. Both collectors must root them, so a premature free shows up
+// as lost data (or a crash), independent of the live-byte count, which other frees between the two
+// measurements can lower. -1 = the location cannot be read (kinds 0, 1, 3).
 static int64_t verify_if_rooted(int64_t kind, int64_t retained) {
-    if (retained < PROBE_OBJECTS / 2) return -1;
+    (void)retained;
+    if (kind != 2 && kind != 4 && kind != 5) return -1;
     collect_and_scrub();
     return intact(kind);
 }
@@ -205,6 +207,47 @@ int64_t gcroots_stash(int64_t kind) {
     for (int i = 0; i < PROBE_OBJECTS; i++) stash_one(kind, i);
     clear_stack();
     return 0;
+}
+
+// Stashes on a thread of its own that attaches, stores the objects, clears its stack, detaches
+// and exits; the caller joins it, so no stack, register or pending-allocation state of that
+// thread is left when the next collection measures (a Tinox task's thread may still be
+// registered with the collector after `await` has returned).
+static void* stash_thread(void* arg) {
+    int64_t kind = *(int64_t*)arg;
+    if (tinox_thread_attach() != 0) abort();
+    gcroots_stash(kind);
+    tinox_thread_detach();
+    return NULL;
+}
+
+void gcroots_stash_joined(int64_t kind) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, stash_thread, &kind)) abort();
+    pthread_join(t, NULL);
+}
+
+// Threads of this process (/proc/self/status). `await` returns once a task's result is set, which
+// can be before its thread has exited and left the collector.
+int64_t gcroots_thread_count(void) {
+    FILE* f = fopen("/proc/self/status", "r");
+    if (!f) abort();
+    char line[256];
+    long threads = -1;
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "Threads: %ld", &threads) == 1) break;
+    fclose(f);
+    if (threads < 1) abort();
+    return threads;
+}
+
+// Waits (up to 5 s) until no more than `threads` threads remain; aborts visibly otherwise.
+void gcroots_await_threads(int64_t threads) {
+    for (int i = 0; i < 5000 && gcroots_thread_count() > threads; i++) usleep(1000);
+    if (gcroots_thread_count() > threads) {
+        fprintf(stderr, "gc_roots: a task thread did not exit\n");
+        abort();
+    }
 }
 
 int64_t gcroots_verify(int64_t kind, int64_t retained) {
@@ -233,7 +276,7 @@ static void* tls_probe_thread(void* arg) {
     clear_stack();
     xfer(p->ready[1], 1);
     xfer(p->go[0], 0);
-    p->intact = p->retained < PROBE_OBJECTS / 2 ? -1 : intact(p->kind);
+    p->intact = intact(p->kind);
     for (int i = 0; i < PROBE_OBJECTS; i++) {
         tls_slots[i] = NULL;
         gcroot_lib_tls_set(i, NULL);
@@ -253,7 +296,7 @@ const char* gcroots_tls_probe(int64_t kind) {
     xfer(p.ready[0], 0);
     int64_t after = gcroots_live_after_collect();
     p.retained = (after - before + PROBE_OBJECT_BYTES / 2) / PROBE_OBJECT_BYTES;
-    if (p.retained >= PROBE_OBJECTS / 2) collect_and_scrub();
+    collect_and_scrub();
     xfer(p.go[1], 1);
     pthread_join(t, NULL);
     close(p.ready[0]); close(p.ready[1]); close(p.go[0]); close(p.go[1]);

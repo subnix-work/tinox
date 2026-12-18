@@ -66,11 +66,16 @@ FFI section of `docs/SPEC.md` gives the same rule.
 Both collectors are conservative. A stale word on a stack or in a scanned segment that happens to
 point into an unreferenced object keeps that object alive. The probes tolerate this:
 
-- Each probe stores 16 objects of 4 MiB.
-- A location counts as a root only if at least 8 objects were retained **and** all 16 are still
-  intact after one more collection and scrub.
-- Fewer than 8 retained means "not a root".
-- Anything else means objects of a rooted location were lost, and the run fails.
+- Each probe stores 16 objects of 4 MiB, on a thread that is joined before the measurement.
+- A location the fixture can read back (library global, TLS) counts as a root only if all 16
+  objects are still intact after one more collection and scrub. Anything less means objects of a
+  rooted location were lost, and the run fails. The live-byte count is not used here: other
+  objects freed between the two measurements can lower it by several objects.
+- The other locations (malloc'd memory, hidden pointers, the control) cannot be read safely. Fewer
+  than 8 retained means "not a root".
+- The unreachable-cycle check keeps the best of three rings. One stale word into a ring keeps the
+  whole cycle alive, so a single ring can be retained by chance; this happened in about 1 of 160
+  runs with the Tinox collector.
 
 On the control probe, which keeps 16 objects referenced from nowhere, Boehm retains 0 and the Tinox
 collector up to 5. Bug 553 (#958) tracks this difference.
