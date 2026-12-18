@@ -15048,6 +15048,21 @@ static void json_obj_map_set(void* map, const char* key, int64_t value) {
 }
 
 
+// Parses the JSON integer at `s` (`-`? digits, already scanned). 0 when it does not fit an int64.
+static int json_parse_int64(const char* s, int64_t* out) {
+    int neg = (*s == '-');
+    if (neg) s++;
+    const uint64_t limit = neg ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;
+    uint64_t acc = 0;
+    while (*s >= '0' && *s <= '9') {
+        uint64_t d = (uint64_t)(*s++ - '0');
+        if (acc > (limit - d) / 10) return 0;
+        acc = acc * 10 + d;
+    }
+    *out = neg ? (int64_t)(0 - acc) : (int64_t)acc;
+    return 1;
+}
+
 static TinoxJsonValue* json_parse_value(const char** p);
 
 // Issue #603: parse exactly four hex digits at `s`; -1 if any is not hex.
@@ -15194,11 +15209,13 @@ static TinoxJsonValue* json_parse_value(const char** p) {
         int is_int_array = 1;
         while (**p && **p != ']') {
             *p = json_skip_ws(*p);
-            int neg = (**p == '-');
-            if (neg) (*p)++;
+            const char* num_start = *p;
+            if (**p == '-') (*p)++;
             if (**p < '0' || **p > '9') { is_int_array = 0; break; }
+            while (**p >= '0' && **p <= '9') (*p)++;
             int64_t val = 0;
-            while (**p >= '0' && **p <= '9') val = val * 10 + (*(*p)++ - '0');
+            // An integer beyond Int64 leaves the fast path; the generic parser keeps it as a float.
+            if (!json_parse_int64(num_start, &val)) { is_int_array = 0; break; }
             *p = json_skip_ws(*p);
             if (**p != ',' && **p != ']') { is_int_array = 0; break; }
             if (fast_len >= fast_cap) {
@@ -15211,7 +15228,7 @@ static TinoxJsonValue* json_parse_value(const char** p) {
                 }
                 fast_arr = heap_buf;
             }
-            fast_arr[fast_len++] = neg ? -val : val;
+            fast_arr[fast_len++] = val;
             if (**p == ',') (*p)++;
         }
         if (is_int_array && **p == ']') {
@@ -15283,14 +15300,15 @@ static TinoxJsonValue* json_parse_value(const char** p) {
         v->float_val = atof(start);
         return v;
     } else {
-        TinoxJsonValue* v = json_alloc(JSON_INT);
-        // Inline fast int parse — avoids strtol machinery of atoll
         int64_t val = 0;
-        const char* s = start;
-        int neg = (*s == '-');
-        if (neg) s++;
-        while (*s >= '0' && *s <= '9') val = val * 10 + (*s++ - '0');
-        v->int_val = neg ? -val : val;
+        if (!json_parse_int64(start, &val)) {
+            // Beyond Int64 (#789, Bug 567): keep the number as a float instead of wrapping it around.
+            TinoxJsonValue* f = json_alloc(JSON_FLOAT);
+            f->float_val = strtod(start, NULL);
+            return f;
+        }
+        TinoxJsonValue* v = json_alloc(JSON_INT);
+        v->int_val = val;
         return v;
     }
 }
@@ -16107,6 +16125,13 @@ char* jsonGetStringField(int64_t* obj, const char* key) {
 
 int64_t* jsonGetIntListField(int64_t* obj, const char* key) {
     return jsonIntArrayFromJson(jsonGetField(obj, key));
+}
+
+// A nullable reference field of a @JsonSerializable class (#789): a missing key and JSON `null`
+// both read as a null reference.
+bool tinox_json_field_is_null(int64_t* obj, const char* key) {
+    TinoxJsonValue* v = (TinoxJsonValue*)jsonGetField(obj, key);
+    return !v || v->type == JSON_NULL;
 }
 
 // ---- @JsonSerializable field kinds beyond scalars/int-lists ----

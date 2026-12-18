@@ -83,22 +83,14 @@ fn collect_classes<'a>(decls: &'a [Decl], classes: &mut BTreeMap<String, &'a Cla
     }
 }
 
-/// Match serializer inheritance and @DoNotSerialize filtering. Guard cycles
-/// here as well as in the type checker, so schema generation always terminates.
-fn class_properties(class: &Class, classes: &BTreeMap<String, &Class>, seen: &mut Vec<String>) -> BTreeMap<String, Value> {
-    if seen.contains(&class.name) { return BTreeMap::new(); }
-    seen.push(class.name.clone());
-    let mut properties = class.extends.as_ref().and_then(|n| classes.get(n))
-        .map(|parent| class_properties(parent, classes, seen)).unwrap_or_default();
-    for field in &class.fields {
-        if field.name == "log" || field.annotations.iter().any(|a| a.name == "DoNotSerialize") {
-            properties.remove(&field.name);
-        } else {
-            properties.insert(field.name.clone(), field_schema(&field.field_type, classes));
-        }
-    }
-    seen.pop();
-    properties
+/// The written JSON fields of a class, by wire name: the same checked field contract the generated
+/// serializer uses (#789: inheritance, `@JsonField` names, `@DoNotSerialize` exclusion).
+fn class_properties(class: &Class, classes: &BTreeMap<String, &Class>, owned: &BTreeMap<String, Class>) -> BTreeMap<String, Value> {
+    tinox_typecheck::json_contract::class_fields(&class.name, owned)
+        .into_iter()
+        .filter(|f| f.written)
+        .map(|f| (f.wire_name, field_schema(&f.ty, classes)))
+        .collect()
 }
 
 fn request_type_schema(ty: &Type) -> Value {
@@ -136,9 +128,10 @@ fn request_class_schema(name: &str, classes: &BTreeMap<String,Class>) -> Value {
                 }
             }
         }
-        if required(f) { required_fields.push(text(&f.name)); }
+        let wire = tinox_typecheck::json_contract::wire_name(f);
+        if required(f) { required_fields.push(text(&wire)); }
         else { field=map(&[("anyOf",Value::Sequence(vec![field,map(&[("type",text("null"))])]))]); }
-        properties.push((f.name.clone(),field));
+        properties.push((wire,field));
     }
     map(&[("type",text("object")),("properties",object(properties)),("required",Value::Sequence(required_fields)),("x-tinox-max-depth",Value::Number(32.into()))])
 }
@@ -148,14 +141,14 @@ fn request_class_schema(name: &str, classes: &BTreeMap<String,Class>) -> Value {
 pub fn generate(decls: &[Decl], annotations: &AnnotationProcessingResult) -> Result<String, String> {
     let mut classes = BTreeMap::new();
     collect_classes(decls, &mut classes);
+    let owned_classes: BTreeMap<String,Class> = classes.iter().map(|(n,c)|(n.clone(),(*c).clone())).collect();
     let mut schemas = object(classes.values()
         .filter(|c| c.type_params.is_empty() && c.annotations.iter().any(|a| a.name == "JsonSerializable"))
         .map(|c| {
-            let properties = class_properties(c, &classes, &mut Vec::new());
+            let properties = class_properties(c, &classes, &owned_classes);
             let required = Value::Sequence(properties.keys().map(|k| text(k)).collect());
             (c.name.clone(), map(&[("type", text("object")), ("properties", object(properties)), ("required", required)]))
         }));
-    let owned_classes: BTreeMap<String,Class> = classes.iter().map(|(n,c)|(n.clone(),(*c).clone())).collect();
     let mut request_classes=std::collections::BTreeSet::new();
     let mut pending:Vec<String>=annotations.route_entries.iter().flat_map(|r|r.params.iter()).filter(|p|p.kind==RouteParamKind::PostParam).filter_map(|p|if let Type::Named(n)=&p.ty{Some(n.clone())}else{None}).collect();
     while let Some(name)=pending.pop() {

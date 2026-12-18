@@ -1543,6 +1543,7 @@ class Api {
     <span class="ann">@DoNotSerialize</span>         <span class="cmt">// Nicht in JSON aufgenommen</span>
     <span class="kw">var</span> internalToken: <span class="type">String</span>
 }</code></pre>
+    <p>Null in Feldern: <code>String?</code>, <code>JsonValue?</code>, Listen- und Klassenfelder mit <code>?</code> werden als <code>null</code> geschrieben und ein fehlender Key oder <code>null</code> wird wieder zu <code>null</code> gelesen (nicht zu <code>""</code>). Bei <code>Int64?</code> steht die 0 für null. <code>Float64?</code>, <code>Float32?</code>, <code>Bool?</code> und <code>Char?</code> sind in <code>@JsonSerializable</code>-Klassen ein Compile-Fehler, weil null dort keine eigene Darstellung hat (#772); stattdessen einen nicht-nullbaren Typ oder <code>JsonValue?</code> verwenden.</p>
 
     <h3>Alle eingebauten Annotationen</h3>
     <table>
@@ -1559,10 +1560,10 @@ class Api {
         <tr><td><code>@HttpContext</code></td><td>Parameter</td><td>Bindet Request/Response-Handle — Typ muss HttpContext sein; Rückgabetyp <code>HttpContext</code> aktiviert den manuellen Response-Modus</td></tr>
         <tr><td><code>@Auth("bearer")</code></td><td>Klasse / Methode</td><td>Authentifizierungspflicht</td></tr>
         <tr><td><code>@JsonSerializable</code></td><td>Klasse</td><td>Generiert toJson()/fromJson()</td></tr>
-        <tr><td><code>@JsonField("name")</code></td><td>Feld</td><td>Alternativer JSON-Key</td></tr>
+        <tr><td><code>@JsonField("name")</code></td><td>Feld</td><td>JSON-Key in beiden Richtungen (Schreiben, Lesen, Request-Validierung, OpenAPI); nur in <code>@JsonSerializable</code>-Klassen, eindeutig je Klasse samt geerbter Felder</td></tr>
         <tr><td><code>@Sensitive</code></td><td>Feld</td><td>Komplett maskiert in Logs</td></tr>
         <tr><td><code>@Masked</code></td><td>Feld</td><td>Teilweise maskiert in Logs</td></tr>
-        <tr><td><code>@DoNotSerialize</code></td><td>Feld</td><td>Feld von JSON ausschließen</td></tr>
+        <tr><td><code>@DoNotSerialize</code></td><td>Feld</td><td>Wird nicht geschrieben; beim Lesen (Request-Body, <code>Json::deserialize</code>) weiterhin übernommen</td></tr>
         <tr><td><code>@Log</code></td><td>Klasse</td><td>Automatisches log-Feld injizieren</td></tr>
         <tr><td><code>@Inject</code></td><td>Feld</td><td>Provider-eigenes Injection-Feld; im Quellcode nicht neu zuweisbar</td></tr>
         <tr><td><code>@Provider("name")</code></td><td>Klasse</td><td>Benennt einen konkreten DI-Provider mit explizitem Scope</td></tr>

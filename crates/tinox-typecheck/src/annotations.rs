@@ -3396,6 +3396,7 @@ pub fn validate_annotations(
     let mut result = process_annotations(&merged);
     errors.extend(resolve_di_providers(&merged, &mut result));
     errors.extend(crate::dto_validation::validate_request_graphs(&source.decls,extra_decls));
+    errors.extend(crate::json_contract::contract_errors(&source.decls, extra_decls));
     errors.extend(validate_error_declarations(&merged.decls));
     errors.extend(validate_resilience_declarations(&merged.decls));
     errors.extend(validate_security_declarations(&merged.decls));

@@ -1,4 +1,5 @@
 pub mod dto_validation;
+pub mod json_contract;
 pub mod semantic;
 pub mod cache;
 pub mod throws;
