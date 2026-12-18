@@ -20,6 +20,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
@@ -1581,13 +1582,17 @@ int64_t* tinox_array_new(int64_t len, int64_t cap) {
     return (int64_t*)a;
 }
 
+void tinox_shift_out_of_range(int64_t count, int64_t bits, int64_t is_unsigned) {
+    if (is_unsigned)
+        fprintf(stderr, "runtime error: shift count %" PRIu64 " out of range for a %" PRId64 "-bit value\n", (uint64_t)count, bits);
+    else
+        fprintf(stderr, "runtime error: shift count %" PRId64 " out of range for a %" PRId64 "-bit value\n", count, bits);
+    exit(1);
+}
+
 // Checked integer division / modulo. Division by zero was LLVM UB (the optimizer
 // folded `10/0` to a garbage value); INT64_MIN/-1 overflows and is also UB. Both
 // are now a hard error / defined result instead of silent garbage.
-void tinox_shift_out_of_range(int64_t count, int64_t bits) {
-    fprintf(stderr, "runtime error: shift count %ld out of range for a %ld-bit value\n", (long)count, (long)bits);
-    exit(1);
-}
 int64_t tinox_checked_sdiv(int64_t a, int64_t b) {
     if (b == 0) {
         fprintf(stderr, "runtime error: division by zero\n");

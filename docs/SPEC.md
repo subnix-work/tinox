@@ -1103,11 +1103,16 @@ scripts/check-no-skips.sh --profile ci -p tinox --test db_raw_portable --test db
   unsigned value. When a `UInt64` meets any other integer, the `UInt64` wins.
   A decimal literal above `Int64` max (up to `18446744073709551615`) has type
   `UInt64`; assigning it to a signed type is a compile error.
-- **Shifts.** `<<` shifts left, `>>` is a *logical* (zero-filling) right shift
-  and `>>>` an *arithmetic* (sign-extending) right shift. This is the reverse
-  of Java and JavaScript. The shift count must be in `0..bit width`: a
-  constant count outside it is a compile error, a dynamic one aborts the
-  program with a runtime error.
+- **Shifts.** Both operands must be integers. The left operand determines
+  the result type and bit width. `<<` discards bits shifted out of that width,
+  `>>` fills with zeros, and `>>>` copies the high bit, including for an
+  unsigned operand. With `Int8` value −2 and count 1, the three results are
+  −4, 127 and −1 respectively. Counts range from zero through width minus
+  one. A negative or out-of-range literal is rejected at the count's source
+  span during type checking. An invalid runtime count terminates with a
+  diagnostic before conversion to the left operand's width. Cast the left
+  operand explicitly when a wider shift is intended. See the
+  [shift and promotion tests](../crates/tinox/tests/shift_contract.rs).
 - **Overflow.** Integer `+ - *` wrap in two's complement in the width of the
   operand type: `Int8 127 + 1` is `-128`, `UInt8 255 + 1` is `0`. An integer
   literal operand adopts the other operand's narrower integer type when its

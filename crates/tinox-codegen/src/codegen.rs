@@ -1941,7 +1941,7 @@ impl CodeGen {
         writeln!(&mut self.ir).unwrap();
         writeln!(&mut self.ir, "declare void @tinox_print_int(i64)").unwrap();
         writeln!(&mut self.ir, "declare void @tinox_print_uint(i64)").unwrap();
-        writeln!(&mut self.ir, "declare void @tinox_shift_out_of_range(i64, i64)").unwrap();
+        writeln!(&mut self.ir, "declare void @tinox_shift_out_of_range(i64, i64, i64)").unwrap();
         writeln!(&mut self.ir, "declare i8* @tinox_uint_to_string(i64)").unwrap();
         writeln!(&mut self.ir, "declare void @tinox_print_string(i8*)").unwrap();
         writeln!(&mut self.ir, "declare void @tinox_print_float(double)").unwrap();
@@ -11095,6 +11095,24 @@ tr_done_{idx}:"#).unwrap();
                 }
                 let (l, lt) = self.gen_expr(lhs, ctx)?;
                 let (r, rt) = self.gen_expr(rhs, ctx)?;
+                let shift = match op {
+                    tinox_parser::BinaryOp::Shl => Some("shl"),
+                    tinox_parser::BinaryOp::Shr => Some("lshr"),
+                    tinox_parser::BinaryOp::ShrArith => Some("ashr"),
+                    _ => None,
+                };
+                if let Some(instruction) = shift {
+                    let (l, lt) = if let Some(ty) = self.semantic_type(lhs.id).filter(|ty| ty.is_integer()) {
+                        let unsigned = ty.is_unsigned() || matches!(lhs.node, ExprKind::Literal(Literal::Byte(_)));
+                        self.convert_semantic_value(l, lt, &ty, unsigned)
+                    } else {
+                        (l, lt)
+                    };
+                    let count = self.checked_shift_operand(r, rt, &lt, rhs)?;
+                    let result = self.temp();
+                    writeln!(&mut self.ir, "{result} = {instruction} {lt} {l}, {count}").unwrap();
+                    return Ok((result, lt));
+                }
                 let result = self.temp();
                 let float = Self::is_float(&lt) || Self::is_float(&rt);
                 // Coerce object (i64*) → String if one side is already a String.
@@ -11394,18 +11412,8 @@ tr_done_{idx}:"#).unwrap();
                     tinox_parser::BinaryOp::Xor => {
                         writeln!(&mut self.ir, "{} = xor {} {}, {}", result, lt, l, r).unwrap()
                     }
-                    tinox_parser::BinaryOp::Shl => {
-                        self.check_shift_count(&r, &rt, &lt, rhs)?;
-                        writeln!(&mut self.ir, "{} = shl {} {}, {}", result, lt, l, r).unwrap()
-                    }
-                    tinox_parser::BinaryOp::Shr => {
-                        self.check_shift_count(&r, &rt, &lt, rhs)?;
-                        writeln!(&mut self.ir, "{} = lshr {} {}, {}", result, lt, l, r).unwrap()
-                    }
-                    tinox_parser::BinaryOp::ShrArith => {
-                        self.check_shift_count(&r, &rt, &lt, rhs)?;
-                        writeln!(&mut self.ir, "{} = ashr {} {}, {}", result, lt, l, r).unwrap()
-                    }
+                    tinox_parser::BinaryOp::Shl | tinox_parser::BinaryOp::Shr
+                    | tinox_parser::BinaryOp::ShrArith => unreachable!("shifts are lowered before promotion"),
                 }
                 Ok((result, lt))
             }
@@ -18221,44 +18229,35 @@ tr_done_{idx}:"#).unwrap();
         }
     }
 
-    /// Emit a checked integer division (`is_rem=false`) or remainder into `result`
-    /// for any int width: divide-by-zero and INT_MIN/-1 overflow become a hard
-    /// error instead of LLVM UB (garbage). i64 calls the checked runtime fn
-    /// directly; i8/i16/i32 widen → check → narrow; other types fall back to raw.
-    /// Issue #473: a shift count outside `0..bit width` is LLVM poison.
-    /// Constant counts are compile errors, dynamic ones abort at run time.
-    fn check_shift_count(&mut self, count: &str, count_ty: &str, value_ty: &str, rhs: &Expr) -> Result<(), ErrorBag> {
-        let bits: i64 = value_ty.strip_prefix('i').and_then(|b| b.parse().ok()).unwrap_or(64);
-        let literal = match &rhs.node {
-            ExprKind::Literal(Literal::Integer(n)) => Some(*n),
-            ExprKind::Unary { op: tinox_parser::UnaryOp::Neg, operand } => match &operand.node {
-                ExprKind::Literal(Literal::Integer(n)) => Some(-*n),
-                _ => None,
-            },
-            _ => None,
+    /// Keep the shift at the left operand's width. Validate the original
+    /// count before narrowing it to LLVM's required matching operand type.
+    fn checked_shift_operand(&mut self, count: String, count_ty: String, value_ty: &str, rhs: &Expr) -> Result<String, ErrorBag> {
+        use tinox_typecheck::{semantic::{integer_literal, invalid_shift_count}, ValueType};
+        let integer_width = |ty: &str| ty.strip_prefix('i').and_then(|bits| bits.parse::<u8>().ok())
+            .filter(|bits| matches!(bits, 8 | 16 | 32 | 64));
+        let (Some(bits), Some(_)) = (integer_width(value_ty), integer_width(&count_ty)) else {
+            return Err(ErrorBag { errors: vec![Error::new(rhs.span, "shift operands must be integers")] });
         };
-        if let Some(n) = literal {
-            if n < 0 || n >= bits {
-                let mut bag = ErrorBag::new();
-                bag.push(Error::new(rhs.span, format!("shift count {} is out of range for a {}-bit value (0..{})", n, bits, bits - 1)));
-                return Err(bag);
-            }
-            return Ok(());
+        // Generic bodies may only acquire their width at specialization.
+        if let Some(message) = invalid_shift_count(rhs, bits) {
+            return Err(ErrorBag { errors: vec![Error::new(rhs.span, message)] });
         }
-        let wide = if count_ty == "i64" { count.to_string() } else {
-            let c = self.temp();
-            writeln!(&mut self.ir, "{} = sext {} {} to i64", c, count_ty, count).unwrap();
-            c
-        };
+        if let Some(literal) = integer_literal(rhs) {
+            return Ok(literal.to_string());
+        }
+        let count_is_unsigned = self.semantic_type(rhs.id).is_some_and(|ty| ty.is_unsigned());
+        let (wide, _) = self.convert_semantic_value(count, count_ty, &ValueType::Int, count_is_unsigned);
         let ok = self.temp();
         writeln!(&mut self.ir, "{} = icmp ult i64 {}, {}", ok, wide, bits).unwrap();
         let ok_bb = self.new_bb("shift_ok");
         let bad_bb = self.new_bb("shift_bad");
         writeln!(&mut self.ir, "br i1 {}, label %{}, label %{}", ok, ok_bb, bad_bb).unwrap();
         writeln!(&mut self.ir, "{}:", bad_bb).unwrap();
-        writeln!(&mut self.ir, "call void @tinox_shift_out_of_range(i64 {}, i64 {})\nunreachable", wide, bits).unwrap();
+        writeln!(&mut self.ir, "call void @tinox_shift_out_of_range(i64 {wide}, i64 {bits}, i64 {})\nunreachable", u8::from(count_is_unsigned)).unwrap();
         writeln!(&mut self.ir, "{}:", ok_bb).unwrap();
-        Ok(())
+        let ty = ValueType::Integer { bits, signed: false };
+        let (operand, _) = self.convert_semantic_value(wide, "i64".into(), &ty, true);
+        Ok(operand)
     }
 
     fn emit_semantic_idiv(&mut self, result: &str, ty: &str, l: &str, r: &str, remainder: bool, unsigned: bool) {
@@ -18275,6 +18274,10 @@ tr_done_{idx}:"#).unwrap();
         writeln!(&mut self.ir, "{} = {} {} {}, {}", result, if remainder { "urem" } else { "udiv" }, ty, l, r).unwrap();
     }
 
+    /// Emit a checked integer division (`is_rem=false`) or remainder into `result`
+    /// for any int width: divide-by-zero and INT_MIN/-1 overflow become a hard
+    /// error instead of LLVM UB (garbage). i64 calls the checked runtime fn
+    /// directly; i8/i16/i32 widen → check → narrow; other types fall back to raw.
     fn emit_checked_idiv(&mut self, result: &str, ty: &str, l: &str, r: &str, is_rem: bool) {
         let func = if is_rem { "tinox_checked_srem" } else { "tinox_checked_sdiv" };
         if ty == "i64" {
