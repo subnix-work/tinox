@@ -1,0 +1,7 @@
+class Geo
+{
+    fnc kind() -> String
+    {
+        return "single file wins"
+    }
+}

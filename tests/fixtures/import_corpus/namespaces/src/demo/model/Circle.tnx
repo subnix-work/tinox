@@ -1,0 +1,12 @@
+namespace demo.model
+{
+    class Circle implements Shape
+    {
+        var r: Int64
+
+        fn area() -> Int64
+        {
+            return 3 * this.r * this.r
+        }
+    }
+}

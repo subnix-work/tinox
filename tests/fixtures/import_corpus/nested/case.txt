@@ -1,0 +1,4 @@
+entry: src/app/Main.tnx
+order: src/model/Address.tnx
+order: src/model/Person.tnx
+output: person at Graz

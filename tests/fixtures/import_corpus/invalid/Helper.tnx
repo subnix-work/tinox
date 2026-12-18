@@ -1,0 +1,9 @@
+import missing.Thing
+
+class Helper
+{
+    fnc value() -> Int64
+    {
+        return 1
+    }
+}

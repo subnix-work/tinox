@@ -1,0 +1,4 @@
+entry: src/Main.tnx
+order: src/Geo.tnx
+order: src/Config.tnx
+output: single file wins relative wins

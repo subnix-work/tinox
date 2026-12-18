@@ -1,0 +1,11 @@
+import Util
+import shapes
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        println(Util::tag() + " " + Circle::name() + " " + Square::name())
+        return 0
+    }
+}

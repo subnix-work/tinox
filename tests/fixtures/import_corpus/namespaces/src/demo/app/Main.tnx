@@ -1,0 +1,15 @@
+import demo.model.Circle
+import demo.model.Shape
+
+namespace demo.app
+{
+    class Main
+    {
+        fnc main() -> Int32
+        {
+            const s: Shape = Circle { r: 2 }
+            println(Banner::text(s.area()))
+            return 0
+        }
+    }
+}

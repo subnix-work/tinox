@@ -1,0 +1,5 @@
+entry: src/demo/app/Main.tnx
+order: src/demo/model/Shape.tnx
+order: src/demo/model/Circle.tnx
+order: src/demo/app/Banner.tnx
+output: area 12

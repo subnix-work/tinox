@@ -1,0 +1,7 @@
+class Square
+{
+    fnc name() -> String
+    {
+        return "square"
+    }
+}

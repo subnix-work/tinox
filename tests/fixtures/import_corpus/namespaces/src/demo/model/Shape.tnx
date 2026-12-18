@@ -1,0 +1,7 @@
+namespace demo.model
+{
+    interface Shape
+    {
+        fn area() -> Int64
+    }
+}

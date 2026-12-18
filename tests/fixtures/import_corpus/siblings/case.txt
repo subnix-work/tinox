@@ -1,0 +1,5 @@
+entry: Main.tnx
+order: Util.tnx
+order: shapes/Circle.tnx
+order: shapes/Square.tnx
+output: util circle/util square

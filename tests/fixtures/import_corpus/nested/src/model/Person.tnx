@@ -1,0 +1,9 @@
+import model.Address
+
+class Person
+{
+    fnc describe() -> String
+    {
+        return "person at " + Address::city()
+    }
+}

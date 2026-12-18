@@ -1,0 +1,10 @@
+import model.Person
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        println(Person::describe())
+        return 0
+    }
+}
