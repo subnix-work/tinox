@@ -1,0 +1,412 @@
+{
+ "runs": 5,
+ "cpus": "0-15",
+ "seed": null,
+ "mem_limits": [
+  "none",
+  "1G",
+  "512M"
+ ],
+ "medians": {
+  "shuffled": {
+   "tinox": {
+    "rss_mib": 569.9,
+    "rss_post_kib": 584348,
+    "live_bytes": 224035340,
+    "pause_max_us": 39761,
+    "wall_ms": 537
+   },
+   "boehm": {
+    "rss_mib": 451.2,
+    "rss_post_kib": 463068,
+    "live_bytes": 323219408,
+    "pause_max_us": 37002,
+    "wall_ms": 457
+   }
+  },
+  "shuffled@1G": {
+   "tinox": {
+    "rss_mib": 569.7,
+    "rss_post_kib": 584252,
+    "live_bytes": 224035340,
+    "pause_max_us": 41852,
+    "wall_ms": 535
+   },
+   "boehm": {
+    "rss_mib": 479.8,
+    "rss_post_kib": 492748,
+    "live_bytes": 323216624,
+    "pause_max_us": 37820,
+    "wall_ms": 460
+   }
+  },
+  "shuffled@512M": {
+   "tinox": {
+    "rss_mib": null,
+    "rss_post_kib": null,
+    "live_bytes": null,
+    "pause_max_us": null,
+    "wall_ms": null
+   },
+   "boehm": {
+    "rss_mib": 449.8,
+    "rss_post_kib": 462344,
+    "live_bytes": 323218224,
+    "pause_max_us": 33925,
+    "wall_ms": 457
+   }
+  },
+  "churn": {
+   "tinox": {
+    "rss_mib": 14.0,
+    "rss_post_kib": 9352,
+    "live_bytes": 279862,
+    "pause_max_us": 267,
+    "wall_ms": 2722
+   },
+   "boehm": {
+    "rss_mib": 14.1,
+    "rss_post_kib": 9592,
+    "live_bytes": 398432,
+    "pause_max_us": 2926,
+    "wall_ms": 3909
+   }
+  },
+  "churn@1G": {
+   "tinox": {
+    "rss_mib": 14.3,
+    "rss_post_kib": 9472,
+    "live_bytes": 279862,
+    "pause_max_us": 309,
+    "wall_ms": 2733
+   },
+   "boehm": {
+    "rss_mib": 14.1,
+    "rss_post_kib": 9572,
+    "live_bytes": 399120,
+    "pause_max_us": 2598,
+    "wall_ms": 3861
+   }
+  },
+  "churn@512M": {
+   "tinox": {
+    "rss_mib": 14.3,
+    "rss_post_kib": 9428,
+    "live_bytes": 279862,
+    "pause_max_us": 267,
+    "wall_ms": 2733
+   },
+   "boehm": {
+    "rss_mib": 13.9,
+    "rss_post_kib": 9552,
+    "live_bytes": 406032,
+    "pause_max_us": 2645,
+    "wall_ms": 3990
+   }
+  },
+  "fragment": {
+   "tinox": {
+    "rss_mib": 437.0,
+    "rss_post_kib": 448660,
+    "live_bytes": 216230409,
+    "pause_max_us": 23916,
+    "wall_ms": 956
+   },
+   "boehm": {
+    "rss_mib": 508.0,
+    "rss_post_kib": 521716,
+    "live_bytes": 216927552,
+    "pause_max_us": 10786,
+    "wall_ms": 814
+   }
+  },
+  "fragment@1G": {
+   "tinox": {
+    "rss_mib": 437.1,
+    "rss_post_kib": 448852,
+    "live_bytes": 216238601,
+    "pause_max_us": 23479,
+    "wall_ms": 966
+   },
+   "boehm": {
+    "rss_mib": 508.0,
+    "rss_post_kib": 521768,
+    "live_bytes": 216929088,
+    "pause_max_us": 9546,
+    "wall_ms": 818
+   }
+  },
+  "fragment@512M": {
+   "tinox": {
+    "rss_mib": 437.5,
+    "rss_post_kib": 448736,
+    "live_bytes": 216220169,
+    "pause_max_us": 24017,
+    "wall_ms": 959
+   },
+   "boehm": {
+    "rss_mib": 508.1,
+    "rss_post_kib": 521800,
+    "live_bytes": 216927616,
+    "pause_max_us": 15517,
+    "wall_ms": 818
+   }
+  },
+  "liveheap-2M": {
+   "tinox": {
+    "rss_mib": 638.9,
+    "rss_post_kib": 655148,
+    "live_bytes": 194762056,
+    "pause_max_us": 171357,
+    "wall_ms": 1885
+   },
+   "boehm": {
+    "rss_mib": 478.9,
+    "rss_post_kib": 491508,
+    "live_bytes": 272780976,
+    "pause_max_us": 155934,
+    "wall_ms": 1504
+   }
+  },
+  "liveheap-2M@1G": {
+   "tinox": {
+    "rss_mib": 638.6,
+    "rss_post_kib": 654888,
+    "live_bytes": 194762056,
+    "pause_max_us": 174456,
+    "wall_ms": 1890
+   },
+   "boehm": {
+    "rss_mib": 479.6,
+    "rss_post_kib": 491472,
+    "live_bytes": 272780800,
+    "pause_max_us": 48612,
+    "wall_ms": 1460
+   }
+  },
+  "liveheap-2M@512M": {
+   "tinox": {
+    "rss_mib": null,
+    "rss_post_kib": null,
+    "live_bytes": null,
+    "pause_max_us": null,
+    "wall_ms": null
+   },
+   "boehm": {
+    "rss_mib": 478.6,
+    "rss_post_kib": 491468,
+    "live_bytes": 272781824,
+    "pause_max_us": 156309,
+    "wall_ms": 1492
+   }
+  }
+ },
+ "worst": {
+  "shuffled": {
+   "tinox": {
+    "rss_mib": 570.0,
+    "rss_post_kib": 584364,
+    "live_bytes": 224035340,
+    "pause_max_us": 46213,
+    "wall_ms": 551
+   },
+   "boehm": {
+    "rss_mib": 479.9,
+    "rss_post_kib": 492676,
+    "live_bytes": 323220800,
+    "pause_max_us": 56385,
+    "wall_ms": 477
+   }
+  },
+  "shuffled@1G": {
+   "tinox": {
+    "rss_mib": 570.2,
+    "rss_post_kib": 584296,
+    "live_bytes": 224035340,
+    "pause_max_us": 46930,
+    "wall_ms": 551
+   },
+   "boehm": {
+    "rss_mib": 480.2,
+    "rss_post_kib": 492828,
+    "live_bytes": 323218256,
+    "pause_max_us": 41146,
+    "wall_ms": 474
+   }
+  },
+  "shuffled@512M": {
+   "tinox": {
+    "rss_mib": null,
+    "rss_post_kib": null,
+    "live_bytes": null,
+    "pause_max_us": null,
+    "wall_ms": null
+   },
+   "boehm": {
+    "rss_mib": 451.6,
+    "rss_post_kib": 463744,
+    "live_bytes": 323220512,
+    "pause_max_us": 54566,
+    "wall_ms": 472
+   }
+  },
+  "churn": {
+   "tinox": {
+    "rss_mib": 14.3,
+    "rss_post_kib": 9432,
+    "live_bytes": 279862,
+    "pause_max_us": 313,
+    "wall_ms": 2741
+   },
+   "boehm": {
+    "rss_mib": 14.2,
+    "rss_post_kib": 9644,
+    "live_bytes": 399216,
+    "pause_max_us": 3475,
+    "wall_ms": 4055
+   }
+  },
+  "churn@1G": {
+   "tinox": {
+    "rss_mib": 14.4,
+    "rss_post_kib": 9484,
+    "live_bytes": 279862,
+    "pause_max_us": 443,
+    "wall_ms": 2756
+   },
+   "boehm": {
+    "rss_mib": 14.4,
+    "rss_post_kib": 9592,
+    "live_bytes": 400416,
+    "pause_max_us": 2994,
+    "wall_ms": 4059
+   }
+  },
+  "churn@512M": {
+   "tinox": {
+    "rss_mib": 14.3,
+    "rss_post_kib": 9508,
+    "live_bytes": 279862,
+    "pause_max_us": 400,
+    "wall_ms": 2746
+   },
+   "boehm": {
+    "rss_mib": 14.4,
+    "rss_post_kib": 9568,
+    "live_bytes": 407472,
+    "pause_max_us": 2935,
+    "wall_ms": 4177
+   }
+  },
+  "fragment": {
+   "tinox": {
+    "rss_mib": 437.5,
+    "rss_post_kib": 448912,
+    "live_bytes": 216235017,
+    "pause_max_us": 30169,
+    "wall_ms": 993
+   },
+   "boehm": {
+    "rss_mib": 508.3,
+    "rss_post_kib": 521764,
+    "live_bytes": 216930064,
+    "pause_max_us": 24055,
+    "wall_ms": 840
+   }
+  },
+  "fragment@1G": {
+   "tinox": {
+    "rss_mib": 437.6,
+    "rss_post_kib": 448904,
+    "live_bytes": 216271116,
+    "pause_max_us": 25095,
+    "wall_ms": 984
+   },
+   "boehm": {
+    "rss_mib": 508.3,
+    "rss_post_kib": 521784,
+    "live_bytes": 216930688,
+    "pause_max_us": 10469,
+    "wall_ms": 831
+   }
+  },
+  "fragment@512M": {
+   "tinox": {
+    "rss_mib": 437.8,
+    "rss_post_kib": 448832,
+    "live_bytes": 216262921,
+    "pause_max_us": 24396,
+    "wall_ms": 964
+   },
+   "boehm": {
+    "rss_mib": 508.4,
+    "rss_post_kib": 521836,
+    "live_bytes": 216930688,
+    "pause_max_us": 24284,
+    "wall_ms": 832
+   }
+  },
+  "liveheap-2M": {
+   "tinox": {
+    "rss_mib": 639.4,
+    "rss_post_kib": 655604,
+    "live_bytes": 194762059,
+    "pause_max_us": 181640,
+    "wall_ms": 1924
+   },
+   "boehm": {
+    "rss_mib": 480.4,
+    "rss_post_kib": 492296,
+    "live_bytes": 272783344,
+    "pause_max_us": 161340,
+    "wall_ms": 1546
+   }
+  },
+  "liveheap-2M@1G": {
+   "tinox": {
+    "rss_mib": 638.9,
+    "rss_post_kib": 655252,
+    "live_bytes": 194762072,
+    "pause_max_us": 184985,
+    "wall_ms": 1921
+   },
+   "boehm": {
+    "rss_mib": 480.1,
+    "rss_post_kib": 491592,
+    "live_bytes": 272783728,
+    "pause_max_us": 159342,
+    "wall_ms": 1509
+   }
+  },
+  "liveheap-2M@512M": {
+   "tinox": {
+    "rss_mib": null,
+    "rss_post_kib": null,
+    "live_bytes": null,
+    "pause_max_us": null,
+    "wall_ms": null
+   },
+   "boehm": {
+    "rss_mib": 480.1,
+    "rss_post_kib": 492296,
+    "live_bytes": 272781904,
+    "pause_max_us": 165575,
+    "wall_ms": 1547
+   }
+  }
+ },
+ "explained": {
+  "shuffled/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "shuffled@1G/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "shuffled@512M/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "churn/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "churn@1G/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "churn@512M/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "fragment/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "fragment@1G/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "fragment@512M/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "liveheap-2M/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "liveheap-2M@1G/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%.",
+  "liveheap-2M@512M/boehm/pause_max_us": "Boehm's worst pause is bimodal between identical runs, independent of the memory limit: fragment 9-31 ms, liveheap-2M 41-170 ms over 30 runs each (results-797.json and a repeat run). The Tinox GC's varies by about 10%."
+ }
+}

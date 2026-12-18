@@ -53,6 +53,31 @@
 #include <termios.h>
 #endif
 
+// Collection pauses (#797), measured by the collector itself: one sample per collection, the
+// wall time the collecting thread spends in it. Tinox GC: the whole collection including the
+// sweep (allocation is blocked throughout). Boehm: GC_EVENT_START..GC_EVENT_END; Boehm sweeps
+// lazily during later allocations, outside this interval. Log2 microsecond buckets as in
+// benchmarks/gc_stress/Lat.tnx: bucket 0 holds 0 us, bucket k (1..39) [2^(k-1), 2^k - 1] us,
+// bucket 40 everything from 2^39 us. Read through gcStat kinds 6-8 and 100+k.
+static _Atomic int64_t gc_pause_count, gc_pause_total_ns, gc_pause_max_ns;
+static _Atomic int64_t gc_pause_buckets[41];
+static int64_t gc_pause_clock(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+static void gc_pause_record(int64_t ns) {
+    if (ns < 0) ns = 0;
+    atomic_fetch_add(&gc_pause_count, 1);
+    atomic_fetch_add(&gc_pause_total_ns, ns);
+    int64_t max = atomic_load(&gc_pause_max_ns);
+    while (ns > max && !atomic_compare_exchange_weak(&gc_pause_max_ns, &max, ns)) {}
+    int64_t us = ns / 1000 + (ns % 1000 != 0);
+    int k = 0;
+    while (us > 0 && k < 40) { us /= 2; k++; }
+    atomic_fetch_add(&gc_pause_buckets[k], 1);
+}
+
 #if defined(TINOX_LOCAL_GC)
 // Experimental conservative, non-moving collector. Keep it with runtime.c:
 // installed compilers distribute that file as a standalone runtime source.
@@ -107,6 +132,8 @@ static LocalThread* local_threads;
 static LocalBlock* local_blocks;
 static pthread_mutex_t local_lock = PTHREAD_MUTEX_INITIALIZER;
 static size_t local_count, local_bytes, local_total, local_since, local_collections, local_swept;
+// Requested bytes that survived the most recent collection (gcStat 9, #797).
+static size_t local_live_after;
 enum { LOCAL_MIN_BUDGET = 1024 * 1024, LOCAL_PARALLEL_BYTES = 8 * 1024 * 1024 };
 static size_t local_threshold = LOCAL_MIN_BUDGET;
 static pid_t local_pid;
@@ -915,6 +942,7 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
     }
     local_since = 0;
     local_collections++;
+    local_live_after = local_bytes;
     local_threshold = local_bytes > LOCAL_MIN_BUDGET ? local_bytes : LOCAL_MIN_BUDGET;
 }
 // Snapshot the mutator before entering the marker. The index's own range
@@ -924,7 +952,9 @@ static __attribute__((noinline)) void local_collect_locked(void) {
     if (getcontext(&registers)) local_fatal("tinox GC: cannot capture registers\n");
     uintptr_t own_sp;
     LOCAL_READ_SP(own_sp);
+    int64_t pause_start = gc_pause_clock();
     local_collect_from(own_sp, &registers);
+    gc_pause_record(gc_pause_clock() - pause_start);
 }
 static void local_lock_heap(void) {
     local_require_thread();
@@ -1159,6 +1189,7 @@ static int local_create(pthread_t* id, const pthread_attr_t* attr, void* (*fn)(v
 #define GC_THREADS
 #define GC_PTHREADS
 #include <gc.h>
+#include <gc/gc_mark.h>
 #endif
 
 #if !defined(TINOX_NO_GC)
@@ -7735,13 +7766,48 @@ int64_t memoryUsage(void) {
 // Kind 5 is an upper bound on live data: it still counts garbage not yet
 // collected. It is NOT RSS (the heap excludes stacks, malloc'd runtime state
 // and the C runtime) and not a live-byte measurement.
+// Collection pauses (#797, see gc_pause_record): 6 count, 7 total ns, 8 maximum ns,
+// 100+k collections in log2 microsecond bucket k (0..40).
+// 9 live bytes: the objects the most recent collection kept. Unlike kind 5 it excludes garbage
+// and free slots. Tinox GC: requested sizes, recorded at the end of the collection. Boehm: object
+// sizes as Boehm rounds them (granules, plus its interior-pointer byte), summed over the objects
+// it marked; enumerating them walks the heap under the allocation lock.
+#if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
+static void GC_CALLBACK gc_live_add(void* obj, size_t bytes, void* total) {
+    (void)obj;
+    *(size_t*)total += bytes;
+}
+static void* GC_CALLBACK gc_live_walk(void* total) {
+    GC_enumerate_reachable_objects_inner(gc_live_add, total);
+    return NULL;
+}
+#endif
+static int64_t gc_live_bytes(void) {
+#if defined(TINOX_LOCAL_GC)
+    pthread_mutex_lock(&local_lock);
+    size_t live = local_live_after;
+    pthread_mutex_unlock(&local_lock);
+    return (int64_t)live;
+#elif defined(TINOX_NO_GC)
+    return 0;
+#else
+    size_t total = 0;
+    GC_call_with_alloc_lock(gc_live_walk, &total);
+    return (int64_t)total;
+#endif
+}
+
 int64_t gcStat(int64_t kind) {
     switch (kind) {
+    case 9: return gc_live_bytes();
     case 0: return (int64_t)GC_get_heap_size();
     case 1: return (int64_t)GC_get_free_bytes();
     case 2: return (int64_t)GC_get_bytes_since_gc();
     case 3: return (int64_t)GC_get_total_bytes();
     case 4: return (int64_t)GC_get_gc_no();
+    case 6: return atomic_load(&gc_pause_count);
+    case 7: return atomic_load(&gc_pause_total_ns);
+    case 8: return atomic_load(&gc_pause_max_ns);
     case 5: {
 #ifdef TINOX_LOCAL_GC
         return (int64_t)GC_get_heap_size();
@@ -7751,6 +7817,7 @@ int64_t gcStat(int64_t kind) {
 #endif
     }
     default:
+        if (kind >= 100 && kind <= 140) return atomic_load(&gc_pause_buckets[kind - 100]);
         fprintf(stderr, "gcStat: unknown counter %lld\n", (long long)kind);
         exit(1);
     }
@@ -18874,7 +18941,23 @@ void tinox_thread_detach(void) {
 #endif
 }
 
+#if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
+// Boehm reports collection events on the collecting thread, with its allocation lock held.
+static int64_t gc_pause_started;
+static void gc_pause_event(GC_EventType event) {
+    if (event == GC_EVENT_START) gc_pause_started = gc_pause_clock();
+    else if (event == GC_EVENT_END && gc_pause_started) {
+        gc_pause_record(gc_pause_clock() - gc_pause_started);
+        gc_pause_started = 0;
+    }
+}
+#endif
+
 static void tinox_mem_init(void) {
+#if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
+    // Before GC_INIT, so a collection during initialization is timed too.
+    GC_set_on_collection_event(gc_pause_event);
+#endif
     GC_INIT();
 #if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
     // Lets foreign threads join the collector via tinox_thread_attach().

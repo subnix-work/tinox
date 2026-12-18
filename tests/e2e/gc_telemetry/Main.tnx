@@ -3,6 +3,12 @@
 // expect: allocated grows true
 // expect: collections grow true
 // expect: used<=heap true
+// expect: pauses match collections true
+// expect: pause buckets sum true
+// expect: pause max<=total true
+// expect: live covers kept list true
+// expect: live<=heap true
+// expect: kept 20000
 
 import tinox.core.debug
 
@@ -22,6 +28,17 @@ class Main
         Debug::gcCollect()
         println("collections grow " + (Debug::gcCollections() > gcBefore).toString())
         println("used<=heap " + (Debug::gcUsedEstimateBytes() <= Debug::gcHeapBytes()).toString())
+        // Every collection is timed by the collector itself (#797).
+        println("pauses match collections " + (Debug::gcPauseCount() == Debug::gcCollections()).toString())
+        var bucketed: Int64 = 0
+        for k in 0..41 { bucketed = bucketed + Debug::gcPauseBucket(k) }
+        println("pause buckets sum " + (bucketed == Debug::gcPauseCount()).toString())
+        println("pause max<=total " + (Debug::gcPauseMaxNanos() <= Debug::gcPauseTotalNanos() && Debug::gcPauseMaxNanos() > 0).toString())
+        // 20000 strings of at least 13 bytes each stay referenced through `keep`.
+        const live = Debug::gcLiveBytes()
+        println("live covers kept list " + (live >= 20000 * 13).toString())
+        println("live<=heap " + (live <= Debug::gcHeapBytes()).toString())
+        println("kept " + keep.len().toString())
         return 0
     }
 }

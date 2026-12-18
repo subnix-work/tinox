@@ -54,6 +54,14 @@ namespace tinox.core.debug
             return gcStat(5)
         }
 
+        // Bytes in the objects the most recent collection kept; excludes garbage and free
+        // slots. Call gcCollect() first for a current value. Tinox GC counts requested sizes;
+        // Boehm counts its rounded object sizes and walks the heap under its allocation lock.
+        fn gcLiveBytes() -> Int64
+        {
+            return gcStat(9)
+        }
+
         // Cumulative bytes allocated since process start (allocation rate =
         // difference between two samples).
         fn gcAllocatedBytes() -> Int64
@@ -65,6 +73,32 @@ namespace tinox.core.debug
         fn gcCollections() -> Int64
         {
             return gcStat(4)
+        }
+
+        // Collection pauses measured by the collector (#797): collections timed so far, their
+        // total and maximum wall time in nanoseconds, and how many fell into log2 microsecond
+        // bucket k (0: 0 us, k = 1..39: [2^(k-1), 2^k - 1] us, 40: from 2^39 us). Tinox GC times
+        // the whole collection including the sweep; Boehm times GC_EVENT_START..END and sweeps
+        // lazily afterwards.
+        fn gcPauseCount() -> Int64
+        {
+            return gcStat(6)
+        }
+
+        fn gcPauseTotalNanos() -> Int64
+        {
+            return gcStat(7)
+        }
+
+        fn gcPauseMaxNanos() -> Int64
+        {
+            return gcStat(8)
+        }
+
+        fn gcPauseBucket(k: Int64) -> Int64
+        {
+            if (k < 0 || k > 40) { throw "gcPauseBucket: bucket must be 0..40" }
+            return gcStat(100 + k)
         }
 
         fn gcCollect() -> Nothing
