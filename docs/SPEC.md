@@ -391,6 +391,25 @@ tinox build examples/GreetCommand.tnx -o greet
 The command prints `Hello, Tinox!` without a `Main` class. Separately,
 `tinox test` generates its own test runner.
 
+Rules of the generated dispatcher:
+
+- `@Option("--long,-s", "description"[, required])` and `@Argument(position, "description"[,
+  required])` bind fields of type `Bool` (options only, as flags), `String`, `Int64` or `Int32`.
+  Any other type is a compile error. So is a `@Command` class without `fn run() -> Int64`, whose
+  result becomes the exit status.
+- `--help`/`-h` and `--version` print and exit with status 0 before anything else is checked.
+- Fields keep their declared defaults when an option or argument is absent. A `String` field
+  without a default is `""`.
+- Each of the following prints `<cmd>: <reason>` and `Try '<cmd> --help'.` on stderr and exits
+  with status 2. `run()` is not called.
+  - an unknown option;
+  - an option without its value;
+  - a surplus positional;
+  - a value that is not an integer, or out of range for `Int32`;
+  - a missing required option or argument.
+- Only value-taking options consume the next token. A token such as `-5` is a value, not an
+  option. When an option is repeated, the last occurrence wins.
+
 ### Class Declarations
 
 ```tinox

@@ -2,17 +2,19 @@
 class GreetCommand
 {
     @Option("--name,-n", "Name to greet")
-    var name: String
+    var name: String = "World"
 
     @Option("--count,-c", "How many times to greet")
-    var count: Int64
+    var count: Int64 = 1
 
     @Option("--loud,-l", "Use uppercase output")
     var loud: Bool
 
     fn run() -> Int64
     {
-        println("Hello, " + this.name + "!")
+        var greeting = "Hello, " + this.name + "!"
+        if (this.loud) { greeting = greeting.toUpper() }
+        for i in 0..this.count { println(greeting) }
         return 0
     }
 }
