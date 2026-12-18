@@ -1,0 +1,20 @@
+{
+  "runs": 40,
+  "run_timeout_s": 30,
+  "build_timeout_s": 300,
+  "fixtures": [
+    {"name": "cron_semantics", "category": "scheduled work"},
+    {"name": "scheduled_job_schedule", "category": "scheduled work"},
+    {"name": "gc_telemetry", "category": "collector export"},
+    {"name": "telemetry_json", "category": "collector export"},
+    {"name": "task_cancel_watchdog", "category": "cancellation"},
+    {"name": "task_await_cycle", "category": "cancellation"},
+    {"name": "task_scopes", "category": "cancellation"},
+    {"name": "task_cleanup", "category": "cancellation"},
+    {"name": "task_shutdown", "category": "service shutdown"},
+    {"name": "task_shutdown_watchdog", "category": "service shutdown"},
+    {"name": "task_service_watchdog", "category": "service shutdown"},
+    {"name": "service_hooks", "category": "service shutdown"},
+    {"name": "service_stop_failure", "category": "service shutdown"}
+  ]
+}
