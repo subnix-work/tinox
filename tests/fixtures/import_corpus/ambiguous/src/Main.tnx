@@ -1,0 +1,11 @@
+import Geo
+import Config
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        println(Geo::kind() + " " + Config::origin())
+        return 0
+    }
+}

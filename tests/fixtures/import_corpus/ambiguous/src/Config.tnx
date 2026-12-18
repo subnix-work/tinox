@@ -1,0 +1,7 @@
+class Config
+{
+    fnc origin() -> String
+    {
+        return "relative wins"
+    }
+}

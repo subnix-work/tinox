@@ -1,0 +1,7 @@
+class Config
+{
+    fnc origin() -> String
+    {
+        return "project root must not load"
+    }
+}

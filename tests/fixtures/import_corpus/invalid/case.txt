@@ -1,0 +1,3 @@
+entry: Main.tnx
+order: Helper.tnx
+error: Helper.tnx|Cannot resolve import 'missing/Thing.tnx': file not found

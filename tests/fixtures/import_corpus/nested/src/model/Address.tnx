@@ -1,0 +1,7 @@
+class Address
+{
+    fnc city() -> String
+    {
+        return "Graz"
+    }
+}

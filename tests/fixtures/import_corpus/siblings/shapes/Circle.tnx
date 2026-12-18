@@ -1,0 +1,9 @@
+import Util
+
+class Circle
+{
+    fnc name() -> String
+    {
+        return "circle/" + Util::tag()
+    }
+}

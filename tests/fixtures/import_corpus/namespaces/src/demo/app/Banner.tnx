@@ -1,0 +1,10 @@
+namespace demo.app
+{
+    class Banner
+    {
+        fnc text(area: Int64) -> String
+        {
+            return "area " + area.toString()
+        }
+    }
+}

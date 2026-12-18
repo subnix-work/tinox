@@ -1,0 +1,10 @@
+import Helper
+
+class Main
+{
+    fnc main() -> Int32
+    {
+        println(Helper::value().toString())
+        return 0
+    }
+}

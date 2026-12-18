@@ -21,6 +21,9 @@ mod semicolon_migration;
 mod db_new;
 use dockerfile::{generate_dockerfile, DEFAULT_CONTAINER_UID};
 mod pm;
+#[allow(dead_code)] // project_order is the language server's; the compiler's own merge is tested against it
+mod imports;
+use imports::{collect_namespaced_type_decls, own_namespace_paths, resolve_module_paths};
 use pm::{DbConfig, DevConfig, DockerConfig};
 mod reference;
 
@@ -3408,44 +3411,6 @@ fn check_one_type_per_file(decls: &[tinox_parser::Decl], path: &Path) -> Result<
     }
 }
 
-/// Collects `(namespace segments, type name)` for every class/interface/enum
-/// declared inside a `namespace a.b.c { ... }` block, at any nesting depth
-/// (segments accumulate across nested `namespace` blocks). A type declared
-/// OUTSIDE any `namespace` block is intentionally excluded — issue #185's
-/// path-mirroring rule is strictly opt-in, matching current adoption
-/// exactly (0% of project-local files declare a namespace today; only
-/// stdlib-style code does).
-fn collect_namespaced_type_decls(decls: &[tinox_parser::Decl]) -> Vec<(Vec<String>, &str)> {
-    fn walk<'a>(
-        decls: &'a [tinox_parser::Decl],
-        prefix: &[String],
-        out: &mut Vec<(Vec<String>, &'a str)>,
-    ) {
-        for d in decls {
-            match &d.node {
-                DeclKind::Namespace(ns) => {
-                    let mut segs = prefix.to_vec();
-                    segs.extend(ns.name.iter().cloned());
-                    walk(&ns.decls, &segs, out);
-                }
-                DeclKind::Class(c) if !prefix.is_empty() => {
-                    out.push((prefix.to_vec(), c.name.as_str()))
-                }
-                DeclKind::Interface(i) if !prefix.is_empty() => {
-                    out.push((prefix.to_vec(), i.name.as_str()))
-                }
-                DeclKind::Enum(e) if !prefix.is_empty() => {
-                    out.push((prefix.to_vec(), e.name.as_str()))
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(decls, &[], &mut out);
-    out
-}
-
 /// Issue #185: enforces "a type declared inside `namespace a.b.c { ... }`
 /// must live at a file path that mirrors the namespace" — finishes what the
 /// one-type-per-file convention started (previously only the LAST namespace
@@ -3482,58 +3447,6 @@ fn collect_namespaced_type_decls(decls: &[tinox_parser::Decl]) -> Vec<(Vec<Strin
 /// content this check has no business re-validating in the first place
 /// (there's nothing a local compile error would let anyone fix); only
 /// this project's OWN source is in scope.
-/// Every distinct namespace path (as segments) any top-level declaration in
-/// `decls` was declared under — issue #194 Phase 2's own notion of "this
-/// file's namespace(s)" (at most one in practice, given the one-type-per-
-/// file convention, but handled generally). Empty for the common case (no
-/// `namespace {}` block at all), which is what keeps Phase 2 a zero-cost
-/// no-op for the vast majority of project-local code (see issue #194's own
-/// "0% adoption in project-local code" blast-radius finding).
-fn own_namespace_paths(decls: &[tinox_parser::Decl]) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = Vec::new();
-    for (segs, _name) in collect_namespaced_type_decls(decls) {
-        if !out.contains(&segs) {
-            out.push(segs);
-        }
-    }
-    out
-}
-
-/// Issue #194 Phase 2 ("same namespace as the current file → implicit
-/// visibility, no import statement needed"): every `.tnx` file directly in
-/// `dir` (no subdirectory recursion — a subdirectory corresponds to a
-/// DEEPER namespace segment, a different namespace, per issue #185's
-/// namespace-mirroring convention) whose OWN namespace path exactly equals
-/// `ns_path`. Checked by actually parsing each candidate, not just trusting
-/// directory placement — issue #185's own path-match check is skipped for
-/// installed dependencies / when no tinox.toml ancestor exists, so
-/// directory placement alone isn't proof. Includes the file this was
-/// computed FROM (trivially matches its own namespace) — both call sites
-/// rely on their own `visited`/self-equality check to skip it rather than
-/// excluding it here, since they already need that check anyway (a
-/// same-namespace sibling can itself already be visited via an explicit
-/// import, or via ANOTHER sibling's own auto-merge).
-fn find_namespace_siblings(dir: &Path, ns_path: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.extension().map(|e| e == "tnx").unwrap_or(false) {
-            continue;
-        }
-        let Ok(source) = build_cache::read_to_string(&p) else { continue };
-        let Ok(tokens) = Lexer::new(&source).tokenize() else { continue };
-        let Ok(parsed) = Parser::new(tokens).parse() else { continue };
-        if own_namespace_paths(&parsed.decls).iter().any(|s| s.as_slice() == ns_path) {
-            out.push(p);
-        }
-    }
-    out.sort();
-    out
-}
-
 fn check_namespace_path_matches(decls: &[tinox_parser::Decl], path: &Path) -> Result<(), String> {
     let namespaced = collect_namespaced_type_decls(decls);
     if namespaced.is_empty() {
@@ -4027,40 +3940,6 @@ fn stamp_file_identity_with(decls: &mut [tinox_parser::Decl], file: &std::sync::
     }
 }
 
-/// Resolves a module reference to a list of source files: prefers a single
-/// `<name>.tnx` file (legacy / not-yet-migrated modules); if that doesn't
-/// exist, falls back to a `<name>/` directory containing one `.tnx` file per
-/// top-level type (one-type-per-file convention, Issue: filename must match
-/// its type). Returns `Ok(None)` if neither a matching file nor directory
-/// exists under `base`; `Err` if the directory exists but is empty/unreadable.
-fn resolve_module_paths(
-    base: &Path,
-    rel_file: &Path,
-    rel_dir: &Path,
-) -> Result<Option<Vec<PathBuf>>, String> {
-    if let Ok(p) = base.join(rel_file).canonicalize() {
-        return Ok(Some(vec![p]));
-    }
-    let dir = base.join(rel_dir);
-    if dir.is_dir() {
-        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-            .map_err(|e| format!("Cannot read module directory '{}': {}", dir.display(), e))?
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .filter(|p| p.extension().map(|e| e == "tnx").unwrap_or(false))
-            .collect();
-        if files.is_empty() {
-            return Err(format!("Module directory '{}' contains no .tnx files", dir.display()));
-        }
-        files.sort();
-        let canon: Result<Vec<PathBuf>, String> = files
-            .iter()
-            .map(|p| p.canonicalize().map_err(|e| format!("Cannot resolve '{}': {}", p.display(), e)))
-            .collect();
-        return canon.map(Some);
-    }
-    Ok(None)
-}
-
 /// Best-effort `group:artifactId:version` label for an installed
 /// dependency directory (`.tinox/deps/<group>/<artifactId>/<version>/`,
 /// see `pm::dep_install_dir`), for the ambiguous-import diagnostic below.
@@ -4174,66 +4053,12 @@ fn resolve_import_target(
     dep_dirs: &[PathBuf],
     missing_deps: &[pm::MissingDep],
 ) -> Result<(Vec<PathBuf>, ImportOrigin), String> {
-    // ["foo", "bar"] → "foo/bar.tnx" (single-file module) or "foo/bar/"
-    // (directory module, one .tnx per top-level type) relative to base_dir.
-    let mut rel_file = PathBuf::new();
-    let mut rel_dir = PathBuf::new();
-    for (i, seg) in import.path.iter().enumerate() {
-        if i == import.path.len() - 1 {
-            rel_file.push(format!("{}.tnx", seg));
-            rel_dir.push(seg);
-        } else {
-            rel_file.push(seg);
-            rel_dir.push(seg);
-        }
-    }
-
-    if let Some(p) = resolve_module_paths(base_dir, &rel_file, &rel_dir)? {
+    // Project source first: relative to the importing file, then below the project root's src/,
+    // tests/ or manifest directory (#202, Bug 514). Shared with tinox-lsp (#798, imports.rs).
+    if let Some(p) = imports::resolve_local(&import.path, base_dir)? {
         return Ok((p, ImportOrigin::Local));
     }
-    // Fallback: relative to the nearest project root's src/, tests/, or the
-    // manifest dir itself (the same three candidates issue #185's own
-    // namespace-mirroring check already treats as valid roots) instead of
-    // the importing file's own directory. Needed for a full dotted path to
-    // reach a DIFFERENT namespace-mirrored directory from anywhere in the
-    // project, not just from the entry file itself: a project-local import
-    // resolves relative to the importing file's own directory (branch
-    // above), which means a plain sibling import (`import PersonDao;` from
-    // within the same directory) works from anywhere, but a full dotted
-    // path (`import demo.model.Person;`) written OUTSIDE the entry file
-    // has no valid relative-to-self resolution at all once that file lives
-    // more than one level deep — confirmed live via the external `demo`
-    // project (issue #194's own motivating example) once Phase 1 made the
-    // import mandatory: `demo.dao.PersonDaoImpl` genuinely could not
-    // express any working import for `demo.model.Person`. Only tried after
-    // the direct relative-to-self lookup already failed, so this is purely
-    // additive — it can only resolve imports that previously errored, never
-    // change one that already worked.
-    if let Some(root) = pm::find_project_root_from(base_dir) {
-        // Bug 514 (#850): a directory module that is the importing file's own directory (e.g.
-        // `tests/tinox/core/array/` for `import tinox.core.array` written in a namespace-mirrored
-        // test) is a self-import, not the module the dotted path names under another root. It is
-        // only used when no other root resolves the import.
-        let own_dir = base_dir.canonicalize().unwrap_or_else(|_| base_dir.to_path_buf());
-        let mut self_hit = None;
-        for candidate_root in [root.join("src"), root.join("tests"), root.clone()] {
-            if candidate_root == base_dir {
-                continue;
-            }
-            if let Some(p) = resolve_module_paths(&candidate_root, &rel_file, &rel_dir)? {
-                let is_own_dir = candidate_root.join(&rel_dir).canonicalize().is_ok_and(|d| d == own_dir)
-                    && !candidate_root.join(&rel_file).is_file();
-                if is_own_dir {
-                    self_hit.get_or_insert(p);
-                    continue;
-                }
-                return Ok((p, ImportOrigin::Local));
-            }
-        }
-        if let Some(p) = self_hit {
-            return Ok((p, ImportOrigin::Local));
-        }
-    }
+    let (rel_file, rel_dir) = imports::module_rel_paths(&import.path);
     if let Some(p) = resolve_in_dep_dirs(dep_dirs, &rel_file, &rel_dir)? {
         return Ok((p, ImportOrigin::External));
     }
@@ -4407,7 +4232,7 @@ fn resolve_imports_into(
     // resolve_and_merge_file (including this file's own `visited` entry
     // transparently excluding itself from its own sibling scan).
     for ns_path in own_namespace_paths(&ast.decls) {
-        for sib_path in find_namespace_siblings(base_dir, &ns_path) {
+        for sib_path in imports::find_namespace_siblings(base_dir, &ns_path, &|p| build_cache::read_to_string(p)) {
             if let Some(decls) = resolve_and_merge_file(&sib_path, visited, dep_dirs, missing_deps)? {
                 imported_decls.extend(decls);
             }
@@ -4528,7 +4353,7 @@ fn file_direct_imports(
     // check_explicit_imports's outer loop must also independently validate
     // in their own right, same as an explicitly imported one.
     for ns_path in own_namespace_paths(&cache[path].decls) {
-        for sib in find_namespace_siblings(&base_dir, &ns_path) {
+        for sib in imports::find_namespace_siblings(&base_dir, &ns_path, &|p| build_cache::read_to_string(p)) {
             if sib == path {
                 continue;
             }
@@ -6098,6 +5923,76 @@ mod read_project_entry_tests {
         // No silent fallback to a default when an explicit entry is wrong.
         let toml = "[package]\ncompiler = \"2.9.11\"\nname = \"foo\"\nentry = \"src/Cli.tnx\"\n";
         assert_eq!(entry_candidates(toml).unwrap(), vec!["src/Cli.tnx".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod import_corpus_tests {
+    //! #798: the compiler's real merge order over tests/fixtures/import_corpus equals both the
+    //! corpus record and the shared resolver's `project_order`, which the language server uses.
+    use super::*;
+
+    struct Case {
+        root: PathBuf,
+        entry: PathBuf,
+        order: Vec<String>,
+        error: Option<(String, String)>,
+    }
+
+    fn cases() -> Vec<Case> {
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/import_corpus").canonicalize().unwrap();
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&corpus).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        dirs.into_iter()
+            .map(|root| {
+                let spec = fs::read_to_string(root.join("case.txt")).unwrap();
+                let value = |key: &str| spec.lines().filter_map(|l| l.strip_prefix(key)).map(str::to_string).collect::<Vec<_>>();
+                let entry = root.join(&value("entry: ")[0]);
+                let error = value("error: ").first().map(|e| {
+                    let (file, message) = e.split_once('|').unwrap();
+                    (file.to_string(), message.to_string())
+                });
+                Case { order: value("order: "), error, entry, root }
+            })
+            .collect()
+    }
+
+    fn relative(root: &Path, files: impl Iterator<Item = PathBuf>) -> Vec<String> {
+        files.map(|p| p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn compiler_merge_order_matches_the_corpus_and_the_shared_resolver() {
+        let cases = cases();
+        assert_eq!(cases.len(), 5, "corpus cases");
+        for case in cases {
+            let name = case.root.file_name().unwrap().to_string_lossy().into_owned();
+            let source = fs::read_to_string(&case.entry).unwrap();
+            let mut ast = tinox_parser::parse_source_cached(&source).unwrap();
+            stamp_file_identity(&mut ast.decls, &case.entry);
+
+            let shared = imports::project_order(&ast, &case.entry, &|p| fs::read_to_string(p));
+            assert_eq!(relative(&case.root, shared.files.into_iter().map(|(p, _)| p)), case.order, "{name}: shared resolver");
+
+            let mut visited = HashSet::from([case.entry.clone()]);
+            let base = case.entry.parent().unwrap().to_path_buf();
+            let merged = resolve_imports(&mut ast, &base, &case.entry, &mut visited, &[], &[]);
+            if let Some((file, message)) = &case.error {
+                let text = merged.err().unwrap_or_else(|| panic!("{name}: expected an import error")).to_string();
+                assert!(text.contains(message.as_str()) && text.contains(file.as_str()), "{name}: {text}");
+                continue;
+            }
+            merged.unwrap_or_else(|e| panic!("{name}: {e}"));
+            let entry = case.entry.to_string_lossy().into_owned();
+            let mut seen: Vec<PathBuf> = Vec::new();
+            for file in ast.decls.iter().filter_map(|d| d.file.as_deref()) {
+                let file = PathBuf::from(file);
+                if file.to_string_lossy() != entry && !seen.contains(&file) {
+                    seen.push(file);
+                }
+            }
+            assert_eq!(relative(&case.root, seen.into_iter()), case.order, "{name}: compiler merge order");
+        }
     }
 }
 

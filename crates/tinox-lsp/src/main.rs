@@ -157,6 +157,9 @@ struct Inner {
     stdlib_member_names: std::collections::HashSet<String>,
     /// Whether the client can apply `RenameFile` workspace-edit operations.
     client_renames_files: std::sync::atomic::AtomicBool,
+    /// The client can register file watchers dynamically (#798): creating or deleting a
+    /// dependency on disk then refreshes the open documents.
+    client_watches_files: std::sync::atomic::AtomicBool,
     /// Last semantic-token answer per document, for `full/delta`.
     semantic_cache: DashMap<Url, (String, Vec<SemanticToken>)>,
     semantic_counter: std::sync::atomic::AtomicU64,
@@ -271,6 +274,7 @@ impl Inner {
             stdlib_asts,
             stdlib_member_names,
             client_renames_files: std::sync::atomic::AtomicBool::new(false),
+            client_watches_files: std::sync::atomic::AtomicBool::new(false),
             semantic_cache: DashMap::new(),
             semantic_counter: std::sync::atomic::AtomicU64::new(0),
             stdlib_import_map,
@@ -339,8 +343,9 @@ impl Inner {
         self.generations.get(uri).map(|g| *g).unwrap_or(0)
     }
 
-    /// Re-analyses the other open documents that directly import `changed`,
-    /// so a fix (or a break) in one file shows up in its users at once.
+    /// Re-analyses the other open documents that consist of `changed` (directly or
+    /// transitively imported, or a same-namespace sibling), so a fix (or a break) in one
+    /// file shows up in its users at once.
     async fn refresh_dependents(&self, changed: &Url) {
         let Ok(changed_path) = changed.to_file_path() else { return };
         let changed_canon = changed_path.canonicalize().unwrap_or(changed_path);
@@ -348,10 +353,10 @@ impl Inner {
         for (uri, text) in open {
             let Ok(path) = uri.to_file_path() else { continue };
             let Ok(ast) = tinox_parser::parse_source_cached(&text) else { continue };
-            let imports_changed = import_paths(&ast).iter().any(|ip| {
-                resolve_project_local_imports(ip, &path).into_iter().filter_map(|p| p.canonicalize().ok()).any(|p| p == changed_canon)
-            });
-            if imports_changed {
+            // Every file the open document consists of counts: transitive imports and
+            // same-namespace siblings, as the compiler merges them (#798).
+            let order = project_local_order(&ast, &path, &self.overlay());
+            if order.files.iter().any(|(p, _)| *p == changed_canon) {
                 let generation = self.bump(&uri);
                 self.update(uri, text, None, generation).await;
             }
@@ -547,110 +552,53 @@ fn find_project_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Prefer a matching single file. Otherwise load all direct .tnx children
-/// of the module directory in sorted order, as the compiler does (#755).
-fn try_resolve_tnx_file(base: &Path, path: &[String]) -> Vec<PathBuf> {
-    let mut rel = PathBuf::new();
-    for seg in path {
-        rel.push(seg);
-    }
-    let dir = base.join(&rel);
-    rel.set_extension("tnx");
-    let candidate = base.join(rel);
-    if candidate.is_file() {
-        return vec![candidate];
-    }
-    // Directory module (`import persistence.entities` naming a directory of
-    // one-type-per-file sources): every `.tnx` directly inside it, like the
-    // compiler's `<name>/*.tnx` resolution.
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "tnx"))
-        .collect();
-    files.sort();
-    files
-}
-
-/// Resolves a project-local import to its files on disk — a smaller
-/// mirror of `tinox`'s own `resolve_import_target`'s "Local" branch
-/// (relative to the importing file's own directory), plus the project-root
-/// fallback (`src/`, `tests/`, or the manifest dir itself) added for issue
-/// #202: a full dotted path written outside the entry file otherwise has
-/// no valid relative-to-self resolution once it names a DIFFERENT
-/// namespace-mirrored directory. Never touches `tinox.core.*` (stdlib) —
-/// that's `self.stdlib_asts`' job, kept entirely separate as before.
-fn resolve_project_local_imports(path: &[String], file_path: &Path) -> Vec<PathBuf> {
-    if path.first().map(|s| s == "tinox").unwrap_or(false) {
-        return Vec::new();
-    }
-    let Some(base_dir) = file_path.parent() else { return Vec::new() };
-    let found = try_resolve_tnx_file(base_dir, path);
-    if !found.is_empty() {
-        return found;
-    }
-    let Some(root) = find_project_root(base_dir) else { return Vec::new() };
-    for candidate_root in [root.join("src"), root.join("tests"), root.clone()] {
-        if candidate_root == base_dir {
-            continue;
-        }
-        let found = try_resolve_tnx_file(&candidate_root, path);
-        if !found.is_empty() {
-            return found;
-        }
-    }
-    Vec::new()
-}
-
 /// Unsaved editor buffers: returns the open document's text for a path, if any,
 /// so imported files are analysed as the user sees them, not as saved.
 type Overlay<'a> = &'a dyn Fn(&Path) -> Option<String>;
 
-/// Recursively resolves `source`'s own project-local imports (and THEIR
-/// project-local imports, and so on) into parsed ASTs — the project-local
-/// counterpart to `self.stdlib_asts`, built fresh per `update()` call
-/// rather than cached, since project files can change on disk between
-/// edits and this LSP has no file-watcher wired up to invalidate a cache.
-/// `visited` guards against an import cycle (two files importing each
-/// other) looping forever — same purpose as `tinox`'s own `resolve_imports`
-/// `visited: &mut HashSet<PathBuf>` parameter.
-fn load_project_local_preludes(source: &tinox_parser::ast::SourceFile, file_path: &Path, overlay: Overlay) -> Vec<SourceFile> {
+/// The project files `source` (at `file_path`) consists of, read through the open buffers, in
+/// the compiler's merge order: the same resolver and traversal the compiler uses (#798,
+/// `tinox::imports`). Parsed fresh per analysis, so edits on disk are picked up immediately.
+fn project_local_order(source: &SourceFile, file_path: &Path, overlay: Overlay) -> tinox::imports::ProjectOrder {
+    let read = |path: &Path| overlay(path).map(Ok).unwrap_or_else(|| std::fs::read_to_string(path));
+    tinox::imports::project_order(source, file_path, &read)
+}
+
+/// Diagnostics for the open file's own imports that name nothing: neither project source nor an
+/// installed package (`tinox.*` imports are the standard library's). Same wording as the
+/// compiler's "Cannot resolve import" error, at the import.
+fn unresolved_import_diagnostics(order: &tinox::imports::ProjectOrder, file_path: &Path, package_dirs: &[PathBuf], text: &str) -> Vec<Diagnostic> {
+    let own = file_path.canonicalize().unwrap_or_else(|_| file_path.to_path_buf());
     let mut out = Vec::new();
-    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    if let Ok(canon) = file_path.canonicalize() {
-        visited.insert(canon);
-    }
-    let mut queue: Vec<(Vec<String>, PathBuf)> = import_paths(source)
-        .into_iter()
-        .map(|p| (p, file_path.to_path_buf()))
-        .collect();
-    // Same-namespace siblings are visible without an import (compiler behaviour).
-    let own_namespaces = |ast: &tinox_parser::ast::SourceFile, from: &Path, queue: &mut Vec<(Vec<String>, PathBuf)>| {
-        for d in &ast.decls {
-            if let tinox_parser::ast::DeclKind::Namespace(ns) = &d.node {
-                queue.push((ns.name.clone(), from.to_path_buf()));
-            }
+    for (file, import) in &order.unresolved {
+        if *file != own {
+            continue;
         }
-    };
-    own_namespaces(source, file_path, &mut queue);
-    while let Some((path, importing_from)) = queue.pop() {
-        for target in resolve_project_local_imports(&path, &importing_from) {
-            let Ok(canon) = target.canonicalize() else { continue };
-            if !visited.insert(canon) {
-                continue;
-            }
-            let Some(src) = overlay(&target).or_else(|| std::fs::read_to_string(&target).ok()) else { continue };
-            let Ok(ast) = tinox_parser::parse_source_cached(&src) else { continue };
-            for p in import_paths(&ast) {
-                queue.push((p, target.clone()));
-            }
-            own_namespaces(&ast, &target, &mut queue);
-            out.push(ast);
+        let (rel_file, rel_dir) = tinox::imports::module_rel_paths(&import.path);
+        if package_dirs.iter().any(|dir| dir.join(&rel_dir).is_dir() || dir.join(&rel_file).is_file()) {
+            continue;
+        }
+        let message = format!("Cannot resolve import '{}': file not found", rel_file.display());
+        out.push(import_diagnostic(message, import.span, text));
+    }
+    for problem in &order.problems {
+        if let (true, Some(import)) = (problem.file == own, &problem.import) {
+            out.push(import_diagnostic(problem.message.clone(), import.span, text));
         }
     }
     out
 }
 
+fn import_diagnostic(message: String, span: tinox_common::Span, text: &str) -> Diagnostic {
+    Diagnostic {
+        range: lsp_range(span, text),
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: Some(NumberOrString::String("TINOX-IMPORT".into())),
+        source: Some("tinox".into()),
+        message,
+        ..Default::default()
+    }
+}
 
 /// Load package imports from the exact graph used by the CLI. Local sources
 /// are parsed fresh on every update, so unpublished edits are immediately used.
@@ -810,15 +758,18 @@ impl Inner {
         // it fine. Parsed fresh per call (not cached) and owned by this
         // stack frame so `preludes`' borrows stay valid for the `compile`
         // call below.
-        let project_local: Vec<SourceFile> = match (&parsed, uri.to_file_path()) {
-            (Some(ast), Ok(file_path)) => load_project_local_preludes(ast, &file_path, &self.overlay()),
-            _ => Vec::new(),
+        let order = match (&parsed, uri.to_file_path()) {
+            (Some(ast), Ok(file_path)) => Some((project_local_order(ast, &file_path, &self.overlay()), file_path)),
+            _ => None,
         };
-        preludes.extend(project_local.iter());
+        preludes.extend(order.iter().flat_map(|(order, _)| order.files.iter().map(|(_, ast)| ast)));
 
         let mut diags = compile(&text, uri.to_file_path().ok().as_deref().and_then(Path::to_str), &preludes, |ast| {
             self.asts.insert(uri.clone(), ast);
         });
+        if let Some((order, file_path)) = &order {
+            diags.extend(unresolved_import_diagnostics(order, file_path, &package_dirs, &text));
+        }
         diags.extend(provenance.into_iter().map(|message| package_diagnostic(message, DiagnosticSeverity::INFORMATION)));
         self.docs.insert(uri.clone(), text);
         // A newer edit arrived while this analysis ran: its result is stale.
@@ -904,6 +855,14 @@ impl LanguageServer for Backend {
             .and_then(|e| e.resource_operations.as_ref())
             .is_some_and(|ops| ops.contains(&ResourceOperationKind::Rename));
         self.client_renames_files.store(renames, std::sync::atomic::Ordering::Relaxed);
+        let watches = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.did_change_watched_files.as_ref())
+            .and_then(|w| w.dynamic_registration)
+            .unwrap_or(false);
+        self.client_watches_files.store(watches, std::sync::atomic::Ordering::Relaxed);
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
                 text_document_sync: Some(TextDocumentSyncCapability::Options(
@@ -960,6 +919,19 @@ impl LanguageServer for Backend {
         self.client
             .log_message(MessageType::INFO, "tinox-lsp ready")
             .await;
+        if self.client_watches_files.load(std::sync::atomic::Ordering::Relaxed) {
+            let options = DidChangeWatchedFilesRegistrationOptions {
+                watchers: vec![FileSystemWatcher { glob_pattern: GlobPattern::String("**/*.tnx".into()), kind: None }],
+            };
+            let registration = Registration {
+                id: "tinox-source-files".into(),
+                method: "workspace/didChangeWatchedFiles".into(),
+                register_options: serde_json::to_value(options).ok(),
+            };
+            if let Err(e) = self.client.register_capability(vec![registration]).await {
+                self.client.log_message(MessageType::WARNING, format!("tinox-lsp: cannot watch .tnx files: {e}")).await;
+            }
+        }
         if let Some(problem) = &self.budget_problem {
             self.client.show_message(MessageType::WARNING, format!("Tinox: invalid workspace budget setting: {problem}")).await;
         }
@@ -1023,6 +995,20 @@ impl LanguageServer for Backend {
         // Leave no stale diagnostics behind for a document that is no longer open.
         self.client.publish_diagnostics(uri.clone(), Vec::new(), None).await;
         self.refresh_dependents(&uri).await;
+    }
+
+    /// A source file was created, changed or deleted on disk (#798). A created file can satisfy
+    /// a previously unresolved import, and a deleted one must not leave its symbols behind, so
+    /// every open document is analysed again from the current state.
+    async fn did_change_watched_files(&self, p: DidChangeWatchedFilesParams) {
+        if !p.changes.iter().any(|c| c.uri.path().ends_with(".tnx")) {
+            return;
+        }
+        let open: Vec<(Url, String)> = self.docs.iter().map(|e| (e.key().clone(), e.value().clone())).collect();
+        for (uri, text) in open {
+            let generation = self.bump(&uri);
+            self.update(uri, text, None, generation).await;
+        }
     }
 
     async fn hover(&self, p: HoverParams) -> Result<Option<Hover>> {
@@ -1446,8 +1432,8 @@ mod tests {
 
         let importing_from = root.join("demo/dao/PersonDaoImpl.tnx");
         let path = ["demo".to_string(), "model".to_string(), "Person".to_string()];
-        let resolved = resolve_project_local_imports(&path, &importing_from);
-        assert_eq!(resolved, [root.join("demo/model/Person.tnx")]);
+        let resolved = tinox::imports::resolve_local(&path, importing_from.parent().unwrap()).unwrap().unwrap();
+        assert_eq!(resolved, [root.join("demo/model/Person.tnx").canonicalize().unwrap()]);
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1458,12 +1444,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         write_demo_fixture(&root);
         let importing_from = root.join("demo/dao/PersonDaoImpl.tnx");
-        let found = resolve_project_local_imports(&["demo".into(), "dao".into()], &importing_from);
+        let found = tinox::imports::resolve_local(&["demo".into(), "dao".into()], importing_from.parent().unwrap()).unwrap().unwrap();
         assert_eq!(found.len(), 2);
         let src = std::fs::read_to_string(&importing_from).unwrap();
         let ast = tinox_parser::parse_source_cached(&src).unwrap();
         // sibling PersonDao is loaded via the file's own namespace, no import needed
-        let loaded = load_project_local_preludes(&ast, &importing_from, &|_| None);
+        let loaded = project_local_order(&ast, &importing_from, &|_| None).files;
         assert!(loaded.len() >= 2);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1476,7 +1462,7 @@ mod tests {
 
         let importing_from = root.join("demo/dao/PersonDaoImpl.tnx");
         let path = ["tinox".to_string(), "core".to_string(), "db".to_string()];
-        assert!(resolve_project_local_imports(&path, &importing_from).is_empty());
+        assert!(tinox::imports::resolve_local(&path, importing_from.parent().unwrap()).unwrap().is_none());
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1497,14 +1483,52 @@ mod tests {
         let tokens = Lexer::new(&text).tokenize().unwrap();
         let ast = Parser::new(tokens).parse().unwrap();
 
-        let preludes_owned = load_project_local_preludes(&ast, &file_path, &|_| None);
+        let preludes_owned = project_local_order(&ast, &file_path, &|_| None).files;
         assert_eq!(preludes_owned.len(), 2, "expected PersonDao.tnx and Person.tnx to both resolve");
 
-        let preludes: Vec<&SourceFile> = preludes_owned.iter().collect();
+        let preludes: Vec<&SourceFile> = preludes_owned.iter().map(|(_, ast)| ast).collect();
         let result = tinox_typecheck::typecheck_with_prelude(&ast, &preludes);
         assert!(result.is_ok(), "expected clean typecheck, got: {:?}", result.err().map(|b| b.errors));
 
         std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(test)]
+mod import_corpus_order {
+    //! #798: the language server resolves tests/fixtures/import_corpus to the same ordered set the
+    //! compiler merges (checked on the compiler side by main.rs's import_corpus_tests).
+    use super::*;
+
+    #[test]
+    fn language_server_order_matches_the_corpus() {
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/import_corpus").canonicalize().unwrap();
+        let mut cases = 0;
+        for root in std::fs::read_dir(&corpus).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()) {
+            cases += 1;
+            let spec = std::fs::read_to_string(root.join("case.txt")).unwrap();
+            let value = |key: &str| spec.lines().filter_map(|l| l.strip_prefix(key)).map(str::to_string).collect::<Vec<_>>();
+            let entry = root.join(&value("entry: ")[0]);
+            let ast = tinox_parser::parse_source_cached(&std::fs::read_to_string(&entry).unwrap()).unwrap();
+            let order = project_local_order(&ast, &entry, &|_| None);
+            let files: Vec<String> = order.files.iter().map(|(p, _)| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect();
+            assert_eq!(files, value("order: "), "{}", root.display());
+            assert!(order.problems.is_empty(), "{:?}", order.problems);
+        }
+        assert_eq!(cases, 5);
+    }
+
+    #[test]
+    fn an_unsaved_buffer_is_resolved_instead_of_the_file_on_disk() {
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/import_corpus/siblings").canonicalize().unwrap();
+        let entry = corpus.join("Main.tnx");
+        let util = corpus.join("Util.tnx");
+        let ast = tinox_parser::parse_source_cached(&std::fs::read_to_string(&entry).unwrap()).unwrap();
+        let edited = "import shapes\n\nclass Util\n{\n}\n";
+        let order = project_local_order(&ast, &entry, &|p| (p == util).then(|| edited.to_string()));
+        let files: Vec<String> = order.files.iter().map(|(p, _)| p.strip_prefix(&corpus).unwrap().to_string_lossy().into_owned()).collect();
+        // The buffer's own import of `shapes` now comes first, from the unsaved text.
+        assert_eq!(files, ["shapes/Circle.tnx", "shapes/Square.tnx", "Util.tnx"]);
     }
 }
 

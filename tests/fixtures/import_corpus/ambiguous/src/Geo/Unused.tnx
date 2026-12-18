@@ -1,0 +1,7 @@
+class Unused
+{
+    fnc never() -> String
+    {
+        return "directory module must not load"
+    }
+}
