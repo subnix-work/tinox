@@ -10,12 +10,13 @@ new type registry, runtime ABI, protocol behavior or scheduling policy.
 | Boundary | Current owner | Next extraction constraint |
 | --- | --- | --- |
 | AMQP 0-9-1 generated consumer loop | `amqp091_adapter.rs` | First extracted adapter; contract below. |
-| AMQP 1.0 consumer loop | `CodeGen::emit_amqp10_consumer_code` | Keep session/link credit and acknowledgement ordering explicit. |
-| WebSocket endpoints | `CodeGen::emit_ws_code` | Preserve callback ABI, connection ownership and service admission. |
+| AMQP 1.0 consumer loop | `amqp10_adapter.rs` (#792) | Extracted; contract below. |
+| WebSocket endpoints | `ws_adapter.rs` (#791) | Extracted; contract below. |
 | TCP and HTTP/3 routes | `emit_route_code`, `emit_http3_route_code` | Share checked route inputs; retain protocol-specific listener/response cleanup. |
 | DI and configuration | `emit_di_code` | Preserve scope ownership, construction order and lifecycle hooks. |
 | ORM | `emit_entity_code`, `gen_orm_query`, `gen_orm_save_delete`, `gen_orm_raw` | Retain checked entity metadata and acquire/release/transaction obligations. |
-| CLI, JSON and UI | `emit_cli_code`, JSON emitters, `emit_tinoxui_code` | Separate registration metadata from serialization and dispatch emission. |
+| CLI | `cli_entry.rs` (#793) | Extracted; see the `@Command` rules in `docs/SPEC.md`. |
+| JSON and UI | JSON emitters, `emit_tinoxui_code` | Separate registration metadata from serialization and dispatch emission. |
 | Process bootstrap and service lifecycle | `bootstrap.rs`, `lifecycle.rs` | Existing shared boundaries; remain the authority for startup and shutdown. |
 
 These are follow-on boundaries, not migrations performed by this change. A
@@ -90,3 +91,65 @@ Baseline comparison of the four generated consumer function bodies is
 byte-for-byte equal. The original missing-import guard and frontend diagnostics
 remain in place. Full project validation is performed on the integrated branch
 before committing, alongside independently implemented framework changes.
+
+## Callback signatures (#791, #792)
+
+The frontend rejects callbacks whose shape does not match the call the adapter emits
+(`validate_amqp_consumer`, `validate_ws_endpoint` in `tinox-typecheck/src/annotations.rs`).
+Before this check, a mismatching handler compiled and misread its arguments.
+
+| Annotation | Required callback |
+| --- | --- |
+| `@Amqp10Consumer` | exactly one `@OnMessage fn m(msg: Amqp10Message) -> Nothing` |
+| `@Amqp091Consumer` | exactly one `@OnMessage fn m(msg: AmqpMessage091) -> Nothing` |
+| `@WebsocketEndpoint` | at most one each: `@OnOpen fn m(conn: Int64)`, `@OnMessage fn m(conn: Int64, msg: String)`, `@OnClose fn m(conn: Int64)`, all `-> Nothing` |
+
+All callbacks are instance methods without type parameters.
+
+## AMQP 1.0 contract (#792)
+
+`Amqp10Input::prepare` checks the callback's declaration identity and these fields:
+
+| Source field | Checked type | Physical word slot |
+| --- | --- | --- |
+| `Amqp10Connection.conn` | `Int64` | 0 |
+| `Amqp10Session.chanId` | `Int64` | 1 |
+| `Amqp10Link.handle` | `Int64` | 2 |
+| `Amqp10Message.deliveryId`, `.ok`, `.errorMessage` | `Int64`, `Bool`, `String` | any (looked up) |
+
+Each consumer owns one connection, session and receiver link, and one instance created before the
+connect loop (Bug 523 reconnect keeps it). The loop grants one credit per message. It accepts the
+delivery only after the callback returns normally. Otherwise the `@MessageFailure` policy retries,
+then rejects. A cancelled receive returns no message and is never dereferenced. The reconnect and
+setup-failure IR is shared with the 0-9-1 adapter.
+
+## WebSocket contract (#791)
+
+`WsInput::prepare` checks the identity of each declared callback, and `WsFrame.opcode` (`Int64`,
+slot 1). It also fixes the port, the symbols and the instance ownership:
+
+- **Instance:** an application- or startup-scoped endpoint is one shared singleton
+  (`{Class}_di_get`). Any other endpoint gets a fresh instance per connection, with its field
+  defaults.
+- **Connection:** the accept loop owns the listening socket. Each accepted connection belongs to
+  its own detached worker thread.
+- **Cleanup:** every exit of the worker reaches one shared cleanup: `@OnClose`, `Ws::close`,
+  budget release.
+- **Failed read:** a read that fails returns no frame. The worker ends the connection without
+  dereferencing it.
+
+Callback failures:
+
+- **Managed service:** a throwing callback is a service failure (fail-fast). The service stops,
+  and active connections receive close code 1001.
+- **Unmanaged** (Bug 559): the failure is reported on stderr and ends only that connection, with
+  close code 1011. Before, the error stayed set, the next read returned no frame, and the worker
+  crashed the process.
+
+Verified by `crates/tinox/tests/ws_endpoint_lifecycle.rs` with an independent client (Python
+`websockets`):
+- open, message and close on per-connection and shared instances;
+- a throwing callback, in managed and unmanaged mode;
+- an abrupt client disconnect;
+- SIGTERM with active connections on two endpoints;
+- exactly one `@OnClose` per connection in every case.
