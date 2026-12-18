@@ -1,0 +1,161 @@
+// Collector coordination under thread churn (#799), run by crates/tinox/tests/gc_thread_stress.rs.
+// Managed tasks are created and exit, foreign threads attach and detach repeatedly, tasks block in a
+// native call across forced collections, and the main thread keeps a live payload throughout.
+// Every value is checked; the last lines report thread counts for the teardown check.
+extern fn stress_param(which: Int64) -> Int64
+extern fn stress_attach_churn(threads: Int64, rounds: Int64) -> Int64
+extern fn stress_block_until_gate(payload: String) -> Int64
+extern fn stress_blocked() -> Int64
+extern fn stress_open_gate()
+extern fn stress_threads() -> Int64
+extern fn stress_sleep_ms(ms: Int64)
+
+class Main
+{
+    fnc payload(tag: String, n: Int64) -> String
+    {
+        return tag + "-" + n.toString() + "-" + (n * 7919).toString()
+    }
+
+    // Blocks in native code until the gate opens; its own payload must survive too.
+    fnc blocked(i: Int64) -> Int64
+    {
+        const mine = Main::payload("blocked", i)
+        const ok = stress_block_until_gate(mine)
+        if (mine != Main::payload("blocked", i)) { return 0 }
+        return ok
+    }
+
+    fnc churn(threads: Int64, rounds: Int64) -> Int64
+    {
+        return stress_attach_churn(threads, rounds)
+    }
+
+    // A short-lived task: allocates, returns a value derived from its input.
+    fnc worker(n: Int64) -> String
+    {
+        var parts: List<String> = []
+        var i: Int64 = 0
+        while (i < 50)
+        {
+            parts.push(Main::payload("w", n + i))
+            i = i + 1
+        }
+        return parts[49]
+    }
+
+    // Returns [values lost, peak thread count].
+    fnc runWaves(tasks: Int64, waves: Int64) -> List<Int64>
+    {
+        var peak = stress_threads()
+        var lost: Int64 = 0
+        var wave: Int64 = 0
+        while (wave < waves)
+        {
+            var wl: List<Task<String>> = []
+            var t: Int64 = 0
+            while (t < tasks)
+            {
+                wl.push(spawn Main::worker(wave * 1000 + t))
+                t = t + 1
+            }
+            const now = stress_threads()
+            if (now > peak) { peak = now }
+            t = 0
+            for h in wl
+            {
+                if ((await h) != Main::payload("w", wave * 1000 + t + 49)) { lost = lost + 1 }
+                t = t + 1
+            }
+            gcCollect()
+            wave = wave + 1
+        }
+        return [lost, peak]
+    }
+
+    fnc liveIntact(live: List<String>) -> Bool
+    {
+        var ok = live.len() == 2000
+        var i: Int64 = 0
+        while (i < live.len())
+        {
+            if (live[i] != Main::payload("live", i)) { ok = false }
+            i = i + 1
+        }
+        return ok
+    }
+
+    // Bounded wait until the process is back to `baseline` threads.
+    fnc waitThreads(baseline: Int64) -> Nothing
+    {
+        var guard: Int64 = 0
+        while (stress_threads() > baseline && guard < 2000)
+        {
+            stress_sleep_ms(1)
+            guard = guard + 1
+        }
+    }
+
+    fnc main() -> Int32
+    {
+        const baseline = stress_threads()
+        const collectionsBefore = gcStat(4)
+        const blockedCalls = stress_param(0)
+        const foreign = stress_param(1)
+        const rounds = stress_param(2)
+        const tasks = stress_param(3)
+        const waves = stress_param(4)
+        println("params: blocked=" + blockedCalls.toString() + " foreign=" + foreign.toString() + " rounds=" + rounds.toString() + " tasks=" + tasks.toString() + " waves=" + waves.toString())
+
+        // Live payload on the main thread for the whole run.
+        var live: List<String> = []
+        var i: Int64 = 0
+        while (i < 2000)
+        {
+            live.push(Main::payload("live", i))
+            i = i + 1
+        }
+
+        var blockers: List<Task<Int64>> = []
+        i = 0
+        while (i < blockedCalls)
+        {
+            blockers.push(spawn Main::blocked(i))
+            i = i + 1
+        }
+        const churnTask: Task<Int64> = spawn Main::churn(foreign, rounds)
+        var guard: Int64 = 0
+        while (stress_blocked() < blockedCalls && guard < 2000)
+        {
+            stress_sleep_ms(1)
+            guard = guard + 1
+        }
+        const allBlocked = stress_blocked() == blockedCalls
+
+        // Waves of task creation and exit, each followed by a forced collection.
+        const waveResult = Main::runWaves(tasks, waves)
+        const lost = waveResult[0]
+        const peak = waveResult[1]
+
+        stress_open_gate()
+        var blockedOk: Int64 = 0
+        for b in blockers
+        {
+            blockedOk = blockedOk + await b
+        }
+        const churned = await churnTask
+        gcCollect()
+        const liveOk = Main::liveIntact(live)
+
+        // Teardown: every task and foreign thread has exited.
+        Main::waitThreads(baseline)
+        println("blocked: all entered=" + allBlocked.toString() + " intact=" + blockedOk.toString() + "/" + blockedCalls.toString())
+        println("attach churn: verified=" + churned.toString() + "/" + (foreign * rounds).toString())
+        println("tasks: lost=" + lost.toString() + " of " + (tasks * waves).toString())
+        println("live payload intact=" + liveOk.toString())
+        const collections = gcStat(4) - collectionsBefore
+        println("collections: forced=" + waves.toString() + " extra=" + (collections > waves + 1).toString())
+        println("threads: baseline=" + baseline.toString() + " peak=" + peak.toString() + " final=" + stress_threads().toString())
+        return 0
+    }
+}
