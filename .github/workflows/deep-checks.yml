@@ -148,3 +148,34 @@ jobs:
           cargo build --release -p tinox
           scripts/frozen_stack_consumer.sh target/release/tinox
 
+
+  # #802: timing-sensitive fixtures (scheduled work, collector export, cancellation, service
+  # shutdown), 40 runs each with deadlines and process-group reaping. Retries stay visible and
+  # never change the verdict; results.json and diagnostics of failed runs are kept.
+  concurrency-lane:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libgc-dev zlib1g-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run the concurrency lane
+        run: |
+          cargo build --release -p tinox
+          python3 scripts/concurrency_lane.py run --tinox target/release/tinox --retries 1 --seed "${{ github.run_id }}" --out target/qualification/concurrency
+
+      - name: Keep the lane results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: concurrency-lane-${{ github.sha }}
+          path: target/qualification/concurrency/
+          if-no-files-found: error
