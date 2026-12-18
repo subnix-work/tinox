@@ -18026,7 +18026,8 @@ static void* _tinox_mysql_exec_translated(void* conn, const char* sql, const cha
         lengths = (unsigned long*)calloc((size_t)n_params, sizeof(unsigned long));
         for (int i = 0; i < (int)n_params; i++) {
             lengths[i] = params[i] ? (unsigned long)strlen(params[i]) : 0;
-            bind[i].buffer_type   = MYSQL_TYPE_STRING;
+            // A null parameter (a null String?) is SQL NULL, not an empty string.
+            bind[i].buffer_type   = params[i] ? MYSQL_TYPE_STRING : MYSQL_TYPE_NULL;
             bind[i].buffer        = (char*)params[i];
             bind[i].buffer_length = lengths[i];
             bind[i].length        = &lengths[i];
@@ -18910,6 +18911,39 @@ char* tinox_int_to_param(int64_t val) {
     char* buf = (char*)GC_malloc(32);
     snprintf(buf, 32, "%ld", (long)val);
     return buf;
+}
+
+// Float64 entity fields and filter values (#790, Bug 560): round-trip decimal text. They used to be
+// bound as the double's raw bit pattern printed as an integer.
+char* tinox_float_to_param(double val) {
+    char* buf = (char*)GC_malloc(40);
+    if (isnan(val)) snprintf(buf, 40, "NaN");
+    else if (isinf(val)) snprintf(buf, 40, "%sInfinity", val < 0 ? "-" : "");
+    else snprintf(buf, 40, "%.17g", val);
+    return buf;
+}
+
+double tinox_db_getval_float(void* result, int64_t row, int64_t col) {
+    const char* v = tinox_db_getval(result, row, col);
+    return (v && *v) ? strtod(v, NULL) : 0.0;
+}
+
+// `startsWith`/`endsWith`/`contains` with a run-time argument (#790, Bug 562): the argument matches
+// literally, so `%`, `_` and the escape character are escaped for the generated `ESCAPE '!'`.
+// kind: 0 starts with, 1 ends with, 2 contains. A null argument stays NULL (matches no row).
+char* tinox_orm_like_pattern(const char* s, int64_t kind) {
+    if (!s) return NULL;
+    size_t len = strlen(s);
+    char* out = (char*)GC_malloc(len * 2 + 3);
+    size_t o = 0;
+    if (kind != 0) out[o++] = '%';
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '%' || s[i] == '_' || s[i] == '!') out[o++] = '!';
+        out[o++] = s[i];
+    }
+    if (kind != 1) out[o++] = '%';
+    out[o] = '\0';
+    return out;
 }
 
 // ---- `list.contains(x.field)` in ORM filters (issue #534) ----

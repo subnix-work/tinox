@@ -14,7 +14,7 @@ new type registry, runtime ABI, protocol behavior or scheduling policy.
 | WebSocket endpoints | `ws_adapter.rs` (#791) | Extracted; contract below. |
 | TCP and HTTP/3 routes | `emit_route_code`, `emit_http3_route_code` | Share checked route inputs; retain protocol-specific listener/response cleanup. |
 | DI and configuration | `emit_di_code` | Preserve scope ownership, construction order and lifecycle hooks. |
-| ORM | `emit_entity_code`, `gen_orm_query`, `gen_orm_save_delete`, `gen_orm_raw` | Retain checked entity metadata and acquire/release/transaction obligations. |
+| ORM | `orm_plan.rs` (#790) plans; `gen_orm_query`, `gen_orm_save_delete`, `gen_orm_raw`, `emit_entity_code` emit | Planning extracted; contract below and in `docs/orm-queries.md`. |
 | CLI | `cli_entry.rs` (#793) | Extracted; see the `@Command` rules in `docs/SPEC.md`. |
 | JSON and UI | JSON emitters, `emit_tinoxui_code` | Separate registration metadata from serialization and dispatch emission. |
 | Process bootstrap and service lifecycle | `bootstrap.rs`, `lifecycle.rs` | Existing shared boundaries; remain the authority for startup and shutdown. |
@@ -153,3 +153,17 @@ Verified by `crates/tinox/tests/ws_endpoint_lifecycle.rs` with an independent cl
 - an abrupt client disconnect;
 - SIGTERM with active connections on two endpoints;
 - exactly one `@OnClose` per connection in every case.
+
+## ORM planning contract (#790)
+
+`orm_plan.rs` decides each `DB::of(T)` statement without emitting IR: its SQL text, the bound
+values in placeholder order (`QueryPlan.steps`, also the evaluation order), the per-column
+conversion (`FieldCodec`: text, nullable text, integer, Float64, enum name) and the INSERT,
+UPDATE, key and DELETE statements with their bind orders. Codegen evaluates the steps in order,
+then acquires a statement connection, executes and checks the result. A failed statement frees
+the result, releases the connection and throws before any row is read. Inside `@Transactional`
+the runtime hands out the transaction's connection, and the thrown error rolls the transaction
+back. `DB::raw` has no plan: its SQL and its `List<String>` parameters are passed through as
+given. Unit tests in `orm_plan.rs` cover placeholder order, repeated placeholders, NULL against
+empty strings and LIKE escaping. `crates/tinox/tests/orm_binding_drivers.rs` runs the same program
+on SQLite, PostgreSQL and MySQL and reads the rows back with each database's own client.

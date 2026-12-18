@@ -1,0 +1,59 @@
+import tinox.core.db
+import Item
+import Store
+
+// ORM binding contract (#790) on every driver: Float64 values, String? NULL versus "", literal
+// LIKE arguments, grouping of several filters, and transactions that commit or fail.
+class Main
+{
+    fnc count(label: String, n: Int64) -> Nothing
+    {
+        println(label + ": " + n.toString())
+    }
+
+    fnc main() -> Int32
+    {
+        DB::of(Item).save(Item { id: 0, name: "plain", note: null, price: 9.5, qty: 3, flag: true })
+        DB::of(Item).save(Item { id: 0, name: "empty", note: "", price: 0.25, qty: -2, flag: false })
+        DB::of(Item).save(Item { id: 0, name: "50%", note: "x", price: 100.0, qty: 1, flag: false })
+        DB::of(Item).save(Item { id: 0, name: "c_d", note: "x", price: -3.125, qty: 1, flag: true })
+
+        const plain = DB::of(Item).filter(i => i.name == "plain").first()
+        println("plain: price=" + plain.price.toString() + " qty=" + plain.qty.toString() + " flag=" + plain.flag.toString() + " noteNull=" + (plain.note == null).toString())
+        const empty = DB::of(Item).filter(i => i.name == "empty").first()
+        println("empty: price=" + empty.price.toString() + " qty=" + empty.qty.toString() + " noteNull=" + (empty.note == null).toString())
+
+        // UPDATE writes NULL too.
+        const cd = DB::of(Item).filter(i => i.name == "c_d").first()
+        cd.note = null
+        DB::of(Item).save(cd)
+
+        Main::count("like %", DB::of(Item).filter(i => i.name.contains("%")).count())
+        const prefix = "c_"
+        Main::count("like var", DB::of(Item).filter(i => i.name.startsWith(prefix)).count())
+        Main::count("grouped", DB::of(Item).filter(i => i.name != "plain").filter(i => i.name == "plain" || i.name == "50%").count())
+        Main::count("null notes", DB::of(Item).filter(i => i.note == null).count())
+        Main::count("set notes", DB::of(Item).filter(i => i.note != null).count())
+        const none: String? = null
+        Main::count("note == none", DB::of(Item).filter(i => i.note == none).count())
+        const x: String? = "x"
+        Main::count("note == x", DB::of(Item).filter(i => i.note == x).count())
+        Main::count("price range", DB::of(Item).filter(i => i.price > 1.0 && i.price < 50.0).count())
+        const limit = 0.0
+        Main::count("negative price", DB::of(Item).filter(i => i.price < limit).count())
+        Main::count("flag", DB::of(Item).filter(i => i.flag == true).count())
+
+        const store = Store {}
+        store.addPair("tx-a", "tx-b")
+        println("committed")
+        // More failures than pool slots: each failed transaction must give its connection back.
+        for i in 0..6
+        {
+            try { store.addThenFail("rolled-back") }
+            catch (e: String) { println("caught: " + e) }
+        }
+        Main::count("rows", DB::of(Item).count())
+        Main::count("rolled back rows", DB::of(Item).filter(i => i.name == "rolled-back").count())
+        return 0
+    }
+}

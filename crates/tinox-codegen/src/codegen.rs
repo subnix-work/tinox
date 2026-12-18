@@ -12,8 +12,11 @@ mod ws_adapter;
 pub mod test_runner;
 #[path = "cli_entry.rs"]
 mod cli_entry;
+#[path = "orm_plan.rs"]
+mod orm_plan;
 pub use test_runner::{TestArg, TestEntry};
 use bootstrap::{BackgroundTask, Endpoint};
+use orm_plan::{try_extract_orm_chain, BindValue, FieldCodec, OrmChain, Step, Terminal};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
@@ -21,7 +24,7 @@ use std::sync::Arc;
 use tinox_common::{Error, ErrorBag, Span, Spanned};
 use tinox_parser::{
     BinaryOp, CatchClause, DeclKind, Expr, ExprKind, Literal, Method, Pattern,
-    SourceFile, Stmt, StmtKind, Type, UnaryOp,
+    SourceFile, Stmt, StmtKind, Type,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -307,7 +310,10 @@ pub struct EntityFieldEntry {
     pub is_id: bool,
     pub is_generated: bool,
     pub not_null: bool,
+    /// "i8*" (String, String?, enum), "i1" (Bool), "double" (Float64), "i64" (other integers).
     pub field_llvm_type: String,
+    /// `String?`: a null reference is SQL NULL in both directions.
+    pub nullable: bool,
     /// Payload-free enum type of the field: the column holds the variant's name.
     pub enum_name: Option<String>,
 }
@@ -609,8 +615,6 @@ pub struct CodeGen {
     outbox_dispatchers: Vec<OutboxDispatcherEntry>,
     cached_methods: HashMap<(String, String), (i64, i64)>,
     /// The one `list.contains(x.field)` predicate of the ORM query being lowered: (list register, elements are strings)
-    orm_in: Option<(String, bool)>,
-    orm_in_conflict: bool,
     evict_methods: HashMap<(String, String), Vec<String>>,
     /// AMQP-0-9-1 consumers from @Amqp091Consumer annotation processing (Issue #126)
     amqp091_consumers: Vec<Amqp091ConsumerEntry>,
@@ -826,8 +830,6 @@ impl CodeGen {
             scheduled_jobs: Vec::new(),
             outbox_dispatchers: Vec::new(),
             cached_methods: HashMap::new(),
-            orm_in: None,
-            orm_in_conflict: false,
             evict_methods: HashMap::new(),
             amqp091_consumers: Vec::new(),
             http3_rest_controller: None,
@@ -2196,6 +2198,9 @@ impl CodeGen {
         writeln!(&mut self.ir, "declare void @tinox_params_set(i8**, i64, i8*)").unwrap();
         writeln!(&mut self.ir, "declare i64* @tinox_db_result_to_row_maps(i8*)").unwrap();
         writeln!(&mut self.ir, "declare i8* @tinox_int_to_param(i64)").unwrap();
+        writeln!(&mut self.ir, "declare i8* @tinox_float_to_param(double)").unwrap();
+        writeln!(&mut self.ir, "declare double @tinox_db_getval_float(i8*, i64, i64)").unwrap();
+        writeln!(&mut self.ir, "declare i8* @tinox_orm_like_pattern(i8*, i64)").unwrap();
         // float math builtins
         writeln!(&mut self.ir, "declare double @log(double)").unwrap();
         writeln!(&mut self.ir, "declare double @exp(double)").unwrap();
@@ -7629,340 +7634,124 @@ tr_done_{idx}:"#).unwrap();
         }
     }
 
-    /// Translate a lambda body expression into a SQL predicate fragment.
-    /// Emits LLVM IR to evaluate parameter values and returns:
-    ///   (sql_fragment, vec_of_i8ptr_regs)
-    /// Returns None if the expression cannot be statically translated.
-    fn lambda_to_sql_and_params(
-        &mut self,
-        body: &Expr,
-        param_name: &str,
-        fields: &[EntityFieldEntry],
-        param_offset: usize,
-        ctx: &mut GenCtx,
-    ) -> Option<(String, Vec<String>)> {
-        match &body.node {
-            ExprKind::Binary { op, lhs, rhs } => {
-                match op {
-                    BinaryOp::And => {
-                        let (lsql, mut lparams) = self.lambda_to_sql_and_params(lhs, param_name, fields, param_offset, ctx)?;
-                        let (rsql, rparams) = self.lambda_to_sql_and_params(rhs, param_name, fields, param_offset + lparams.len(), ctx)?;
-                        lparams.extend(rparams);
-                        Some((format!("({}) AND ({})", lsql, rsql), lparams))
-                    }
-                    BinaryOp::Or => {
-                        let (lsql, mut lparams) = self.lambda_to_sql_and_params(lhs, param_name, fields, param_offset, ctx)?;
-                        let (rsql, rparams) = self.lambda_to_sql_and_params(rhs, param_name, fields, param_offset + lparams.len(), ctx)?;
-                        lparams.extend(rparams);
-                        Some((format!("({}) OR ({})", lsql, rsql), lparams))
-                    }
-                    BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                        let sql_op = match op {
-                            BinaryOp::Eq => "=",
-                            BinaryOp::Ne => "!=",
-                            BinaryOp::Lt => "<",
-                            BinaryOp::Le => "<=",
-                            BinaryOp::Gt => ">",
-                            BinaryOp::Ge => ">=",
-                            _ => unreachable!(),
-                        };
-                        let n = param_offset + 1;
-                        let fields_clone = fields.to_vec();
-                        if let Some(col) = orm_extract_field(lhs, param_name, &fields_clone) {
-                            let col = col.to_string();
-                            let enum_name = orm_extract_enum(lhs, param_name, &fields_clone);
-                            let reg = self.emit_orm_param_value(rhs, enum_name.as_deref(), ctx)?;
-                            Some((format!("{} {} ${}", col, sql_op, n), vec![reg]))
-                        } else if let Some(col) = orm_extract_field(rhs, param_name, &fields_clone) {
-                            let col = col.to_string();
-                            let flipped = match op {
-                                BinaryOp::Lt => ">",
-                                BinaryOp::Le => ">=",
-                                BinaryOp::Gt => "<",
-                                BinaryOp::Ge => "<=",
-                                _ => sql_op,
-                            };
-                            let enum_name = orm_extract_enum(rhs, param_name, &fields_clone);
-                            let reg = self.emit_orm_param_value(lhs, enum_name.as_deref(), ctx)?;
-                            Some((format!("{} {} ${}", col, flipped, n), vec![reg]))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                }
+    /// The `i8*` driver parameter for a run-time value of LLVM type `val_ty` (#790): strings as
+    /// they are (a null `String?` is SQL NULL), integers and Bool as decimal, floats as round-trip
+    /// decimal. `None` for a type no driver can bind.
+    fn emit_value_param(&mut self, val_reg: &str, val_ty: &str) -> Option<String> {
+        let reg = self.temp();
+        match val_ty {
+            "i8*" => writeln!(&mut self.ir, "  {reg} = bitcast i8* {val_reg} to i8*").unwrap(),
+            // Bool is an i1 (and Int32/Int16/Int8 are narrower than i64): widen first.
+            "i1" | "i8" | "i16" | "i32" => {
+                let wide = self.temp();
+                let op = if val_ty == "i1" { "zext" } else { "sext" };
+                writeln!(&mut self.ir, "  {wide} = {op} {val_ty} {val_reg} to i64").unwrap();
+                writeln!(&mut self.ir, "  {reg} = call i8* @tinox_int_to_param(i64 {wide})").unwrap();
             }
-            ExprKind::Unary { op: UnaryOp::Not, operand } => {
-                let (sql, params) = self.lambda_to_sql_and_params(operand, param_name, fields, param_offset, ctx)?;
-                Some((format!("NOT ({})", sql), params))
+            "i64" => writeln!(&mut self.ir, "  {reg} = call i8* @tinox_int_to_param(i64 {val_reg})").unwrap(),
+            "double" => writeln!(&mut self.ir, "  {reg} = call i8* @tinox_float_to_param(double {val_reg})").unwrap(),
+            "float" => {
+                let wide = self.temp();
+                writeln!(&mut self.ir, "  {wide} = fpext float {val_reg} to double").unwrap();
+                writeln!(&mut self.ir, "  {reg} = call i8* @tinox_float_to_param(double {wide})").unwrap();
             }
-            ExprKind::MethodCall { obj, method, args } => {
-                let fields_clone = fields.to_vec();
-                // `keys.contains(x.field)`: a runtime-sized IN list (one query for a whole batch of keys).
-                if method == "contains" && args.len() == 1 && orm_extract_field(obj, param_name, &fields_clone).is_none() {
-                    if let Some(col) = orm_extract_field(&args[0], param_name, &fields_clone) {
-                        let col = col.to_string();
-                        let is_string = fields_clone.iter().any(|f| f.column_name == col && f.field_llvm_type == "i8*" && f.enum_name.is_none());
-                        if self.orm_in.is_some() {
-                            self.orm_in_conflict = true;
-                            return None;
-                        }
-                        let (list_reg, list_ty) = self.gen_expr(obj, ctx).ok()?;
-                        if list_ty != "i64*" {
-                            return None;
-                        }
-                        self.orm_in = Some((list_reg, is_string));
-                        // The CASE makes an empty list "matches nothing" even under `!`, where a bare IN (NULL) would yield NULL.
-                        return Some((format!("(CASE WHEN {col} IN (@IN@) THEN 1 ELSE 0 END = 1)"), vec![]));
-                    }
-                }
-                if let Some(col) = orm_extract_field(obj, param_name, &fields_clone) {
-                    let col = col.to_string();
-                    if args.len() == 1 && matches!(method.as_str(), "startsWith" | "endsWith" | "contains") {
-                        let n = param_offset + 1;
-                        if let ExprKind::Literal(Literal::String(s)) = &args[0].node {
-                            let like_val = match method.as_str() {
-                                "startsWith" => format!("{}%", s),
-                                "endsWith"   => format!("%{}", s),
-                                "contains"   => format!("%{}%", s),
-                                _ => unreachable!(),
-                            };
-                            let label = format!("__orm_like_{}", self.strings.len());
-                            self.strings.insert(label.clone(), like_val.clone());
-                            let len = like_val.len() + 1;
-                            let like_reg = self.temp();
-                            writeln!(&mut self.ir, "  {like_reg} = getelementptr [{len} x i8], [{len} x i8]* @{label}, i64 0, i64 0").unwrap();
-                            return Some((format!("{} LIKE ${}", col, n), vec![like_reg]));
-                        }
-                        // Non-literal argument (a local variable, a
-                        // `this.field` access, any other runtime
-                        // expression) -- issue #238: this used to fall
-                        // straight through to the `None` below, silently
-                        // dropping the WHOLE filter predicate instead of
-                        // erroring or working (the ==/!=/</> arm above
-                        // already supports this via emit_orm_param_value's
-                        // runtime-expression fallback; only the LIKE
-                        // family lacked the equivalent, since building the
-                        // %..% pattern was only ever done at compile time
-                        // via Rust string formatting). Fixed by evaluating
-                        // the argument and building the pattern at RUNTIME
-                        // via tinox_string_concat instead.
-                        if let Ok((val_reg, val_ty)) = self.gen_expr(&args[0], ctx) {
-                            if val_ty == "i8*" {
-                                let pct_label = format!("__orm_like_pct_{}", self.strings.len());
-                                self.strings.insert(pct_label.clone(), "%".to_string());
-                                let pct_reg = self.temp();
-                                writeln!(&mut self.ir, "  {pct_reg} = getelementptr [2 x i8], [2 x i8]* @{pct_label}, i64 0, i64 0").unwrap();
-                                let like_reg = match method.as_str() {
-                                    "startsWith" => {
-                                        let r = self.temp();
-                                        writeln!(&mut self.ir, "  {r} = call i8* @tinox_string_concat(i8* {val_reg}, i8* {pct_reg})").unwrap();
-                                        r
-                                    }
-                                    "endsWith" => {
-                                        let r = self.temp();
-                                        writeln!(&mut self.ir, "  {r} = call i8* @tinox_string_concat(i8* {pct_reg}, i8* {val_reg})").unwrap();
-                                        r
-                                    }
-                                    "contains" => {
-                                        let r1 = self.temp();
-                                        writeln!(&mut self.ir, "  {r1} = call i8* @tinox_string_concat(i8* {pct_reg}, i8* {val_reg})").unwrap();
-                                        let r2 = self.temp();
-                                        writeln!(&mut self.ir, "  {r2} = call i8* @tinox_string_concat(i8* {r1}, i8* {pct_reg})").unwrap();
-                                        r2
-                                    }
-                                    _ => unreachable!(),
-                                };
-                                return Some((format!("{} LIKE ${}", col, n), vec![like_reg]));
-                            }
-                        }
-                    }
-                }
-                None
-            }
-            _ => None,
+            _ => return None,
         }
+        Some(reg)
     }
 
-    /// Emit code to evaluate an ORM parameter expression and return an i8* register.
-    ///
-    /// `enum_name` is set when the other side of the comparison is an enum field:
-    /// the value is an enum, stored as its variant name.
-    fn emit_orm_param_value(&mut self, expr: &Expr, enum_name: Option<&str>, ctx: &mut GenCtx) -> Option<String> {
-        if let Some(enum_name) = enum_name {
-            let (val_reg, val_ty) = self.gen_expr(expr, ctx).ok()?;
-            if val_ty != "i64" {
-                return None;
-            }
-            let reg = self.temp();
-            writeln!(&mut self.ir, "  {reg} = call i8* @{}{enum_name}_name(i64 {val_reg})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
-            return Some(reg);
-        }
-        match &expr.node {
-            ExprKind::Literal(Literal::String(s)) => {
-                let s_clone = s.clone();
+    /// Emit one planned ORM bind value and return its `i8*` parameter register. `None`: the
+    /// value's type cannot be bound (reported as a compile error by the caller).
+    fn emit_orm_bind(&mut self, value: &BindValue, ctx: &mut GenCtx) -> Option<String> {
+        match value {
+            BindValue::Text(s) => {
                 let label = format!("__orm_p_{}", self.strings.len());
-                self.strings.insert(label.clone(), s_clone.clone());
-                let len = s_clone.len() + 1;
+                self.strings.insert(label.clone(), s.clone());
+                let len = s.len() + 1;
                 let reg = self.temp();
                 writeln!(&mut self.ir, "  {reg} = getelementptr [{len} x i8], [{len} x i8]* @{label}, i64 0, i64 0").unwrap();
                 Some(reg)
             }
-            ExprKind::Literal(Literal::Integer(n)) => {
+            BindValue::Int(n) => {
                 let reg = self.temp();
                 writeln!(&mut self.ir, "  {reg} = call i8* @tinox_int_to_param(i64 {n})").unwrap();
                 Some(reg)
             }
-            ExprKind::Literal(Literal::Bool(b)) => {
-                let val: i64 = if *b { 1 } else { 0 };
+            BindValue::EnumExpr(expr, enum_name) => {
+                // The other side is an enum field: the value is a variant, stored as its name.
+                let (val_reg, val_ty) = self.gen_expr(expr, ctx).ok()?;
+                if val_ty != "i64" {
+                    return None;
+                }
                 let reg = self.temp();
-                writeln!(&mut self.ir, "  {reg} = call i8* @tinox_int_to_param(i64 {val})").unwrap();
+                writeln!(&mut self.ir, "  {reg} = call i8* @{}{enum_name}_name(i64 {val_reg})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
                 Some(reg)
             }
-            _ => {
-                // Runtime expression — evaluate and convert to string
-                if let Ok((val_reg, val_ty)) = self.gen_expr(expr, ctx) {
-                    let reg = self.temp();
-                    match val_ty.as_str() {
-                        "i8*" => {
-                            writeln!(&mut self.ir, "  {reg} = bitcast i8* {val_reg} to i8*").unwrap();
-                        }
-                        // Bool is an i1 (and Int32/Int16/Int8 are narrower than i64):
-                        // widen before the i64 conversion, otherwise the IR is invalid.
-                        "i1" | "i8" | "i16" | "i32" => {
-                            let wide = self.temp();
-                            let op = if val_ty == "i1" { "zext" } else { "sext" };
-                            writeln!(&mut self.ir, "  {wide} = {op} {val_ty} {val_reg} to i64").unwrap();
-                            writeln!(&mut self.ir, "  {reg} = call i8* @tinox_int_to_param(i64 {wide})").unwrap();
-                        }
-                        _ => {
-                            writeln!(&mut self.ir, "  {reg} = call i8* @tinox_int_to_param(i64 {val_reg})").unwrap();
-                        }
-                    }
-                    Some(reg)
-                } else {
-                    None
+            BindValue::Expr(expr) => {
+                let (val_reg, val_ty) = self.gen_expr(expr, ctx).ok()?;
+                self.emit_value_param(&val_reg, &val_ty)
+            }
+            BindValue::LikeExpr(expr, kind) => {
+                let (val_reg, val_ty) = self.gen_expr(expr, ctx).ok()?;
+                if val_ty != "i8*" {
+                    return None;
                 }
+                let reg = self.temp();
+                writeln!(&mut self.ir, "  {reg} = call i8* @tinox_orm_like_pattern(i8* {val_reg}, i64 {})", *kind as i64).unwrap();
+                Some(reg)
             }
         }
     }
 
     /// Generate the full query code for an ORM chain and return (result_reg, result_type).
+    /// The SQL text and the order of every bound value come from `orm_plan::plan_query`; this
+    /// only evaluates the planned values in order and runs the statement.
     fn gen_orm_query(
         &mut self,
         chain: &OrmChain,
         span: Span,
         ctx: &mut GenCtx,
     ) -> Result<(String, String), ErrorBag> {
-        let entity = self.entity_entries.iter().find(|e| e.class_name == chain.entity_class).cloned();
-        let entity = match entity {
+        let entity = match self.entity_entries.iter().find(|e| e.class_name == chain.entity_class).cloned() {
             Some(e) => e,
             None => return Ok(("0".to_string(), "i64*".to_string())),
         };
-
-        // Build WHERE clause and collect params
-        let mut where_parts: Vec<String> = Vec::new();
-        let mut all_params: Vec<String> = Vec::new();
-        let fields = entity.fields.clone();
-
         let orm_error = |message: String| -> ErrorBag {
             let mut bag = ErrorBag::new();
             bag.push(Error::new(span, format!("DB::of({}): {message}", entity.class_name)));
             bag
         };
-        if let Some(problem) = chain.problems.first() {
-            return Err(orm_error(problem.clone()));
-        }
-        let known_fields = || fields.iter().map(|f| f.field_name.as_str()).collect::<Vec<_>>().join(", ");
+        let plan = orm_plan::plan_query(chain, &entity).map_err(orm_error)?;
+        let unbindable = || orm_error("this filter compares a field with a value whose type cannot be bound as a SQL parameter (supported: String, String?, integers, Bool, Float64, enum variants)".to_string());
 
-        self.orm_in = None;
-        self.orm_in_conflict = false;
-        for (param_name, body) in &chain.filters {
-            let param_name = param_name.clone();
-            let body = body.clone();
-            let offset = all_params.len();
-            match self.lambda_to_sql_and_params(&body, &param_name, &fields, offset, ctx) {
-                Some((sql, params)) => {
-                    where_parts.push(sql);
-                    all_params.extend(params);
-                }
-                None if self.orm_in_conflict => {
-                    return Err(orm_error("a query can use list.contains(x.field) only once (the keys of one IN list are expanded at run time)".to_string()));
-                }
-                None => {
-                    return Err(orm_error(format!(
-                        "this filter cannot be translated to SQL and would silently match every row. Supported: comparing an entity field with a value (== != < <= > >=, the field is `{param_name}.<field>`; fields: {}), combined with && || !, and startsWith/endsWith/contains on a String field",
-                        known_fields()
-                    )));
+        // Evaluate the bound values in plan order (placeholder order for the scalar ones).
+        let mut all_params: Vec<String> = Vec::new();
+        let mut in_list: Option<(String, bool)> = None;
+        for step in &plan.steps {
+            match step {
+                Step::Bind(value) => match self.emit_orm_bind(value, ctx) {
+                    Some(reg) => all_params.push(reg),
+                    None => return Err(unbindable()),
+                },
+                Step::InList { list, is_string } => {
+                    let (list_reg, list_ty) = self.gen_expr(list, ctx)?;
+                    if list_ty != "i64*" {
+                        return Err(unbindable());
+                    }
+                    in_list = Some((list_reg, *is_string));
                 }
             }
         }
-
-        // ORDER BY: explicit columns first (validated), then the primary key as a tiebreaker so the
-        // order -- and therefore every page -- is deterministic.
-        let mut order_cols: Vec<String> = Vec::new();
-        for (col, desc) in &chain.order_by {
-            let Some(f) = entity.fields.iter().find(|f| f.field_name == *col) else {
-                return Err(orm_error(format!("orderBy: unknown field '{col}' (fields: {})", known_fields())));
-            };
-            order_cols.push(format!("{} {}", f.column_name, if *desc { "DESC" } else { "ASC" }));
-        }
-        let key_cols: Vec<&EntityFieldEntry> = entity.fields.iter().filter(|f| f.is_id).collect();
-        for k in &key_cols {
-            if !chain.order_by.iter().any(|(c, _)| *c == k.field_name) {
-                order_cols.push(format!("{} ASC", k.column_name));
-            }
-        }
-        if (chain.limit.is_some() || chain.offset_val.is_some()) && order_cols.is_empty() {
-            return Err(orm_error("limit/offset need a deterministic order: add orderBy(...) (this entity has no @Id to order by)".to_string()));
-        }
-        if chain.offset_val.is_some() && chain.limit.is_none() && chain.terminal != "first" {
-            return Err(orm_error("offset(...) needs limit(...): an unbounded page is not allowed".to_string()));
-        }
-        let order_sql = if order_cols.is_empty() || chain.terminal == "count" {
-            String::new()
-        } else {
-            format!(" ORDER BY {}", order_cols.join(", "))
-        };
-
-        // Build LIMIT / OFFSET
-        // first() needs one row only.
-        let limit = chain.limit.or(if chain.terminal == "first" { Some(1) } else { None });
-        let limit_sql = limit.map(|n| format!(" LIMIT {}", n)).unwrap_or_default();
-        let offset_sql = chain.offset_val.map(|n| format!(" OFFSET {}", n)).unwrap_or_default();
-
-        // Build the full SQL string at compile time if possible (no runtime concatenation needed
-        // for WHERE clause shape — only the parameter values are runtime)
-        let base_sql = format!("SELECT {} FROM {}",
-            entity.fields.iter().map(|f| f.column_name.as_str()).collect::<Vec<_>>().join(", "),
-            entity.table_name);
-        let where_sql = if where_parts.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", where_parts.join(" AND "))
-        };
-        // count() asks the database for the number (#756): a SELECT of every column of every matching row, counted in the
-        // program, moved the whole result set over the wire. With limit/offset the page is counted in a subquery so
-        // `limit(n).count()` keeps meaning "rows in that page".
-        let full_sql = if chain.terminal == "count" {
-            if limit_sql.is_empty() && offset_sql.is_empty() {
-                format!("SELECT count(*) FROM {}{}", entity.table_name, where_sql)
-            } else {
-                format!("SELECT count(*) FROM (SELECT 1 FROM {}{}{}{}) AS tinox_page", entity.table_name, where_sql, limit_sql, offset_sql)
-            }
-        } else {
-            format!("{}{}{}{}{}", base_sql, where_sql, order_sql, limit_sql, offset_sql)
-        };
 
         // Emit SQL string constant
         let sql_label = format!("__orm_query_{}", self.strings.len());
-        let sql_len = full_sql.len() + 1;
-        self.strings.insert(sql_label.clone(), full_sql);
+        let sql_len = plan.sql.len() + 1;
+        self.strings.insert(sql_label.clone(), plan.sql.clone());
         let mut sql_ptr = self.temp();
         writeln!(&mut self.ir, "  {sql_ptr} = getelementptr [{sql_len} x i8], [{sql_len} x i8]* @{sql_label}, i64 0, i64 0").unwrap();
 
         // Allocate params array and fill it
-        let n_scalar = all_params.len() as i64;
+        let n_scalar = plan.n_scalar as i64;
         let mut n_params = n_scalar.to_string();
         let mut params_arr = self.temp();
         writeln!(&mut self.ir, "  {params_arr} = call i8** @tinox_params_alloc(i64 {n_scalar})").unwrap();
@@ -7970,7 +7759,7 @@ tr_done_{idx}:"#).unwrap();
             writeln!(&mut self.ir, "  call void @tinox_params_set(i8** {params_arr}, i64 {i}, i8* {param_reg})").unwrap();
         }
         // `list.contains(x.field)`: the IN list is expanded at run time -- its placeholders follow the scalar ones.
-        if let Some((list_reg, is_string)) = self.orm_in.take() {
+        if let Some((list_reg, is_string)) = in_list {
             let k_slot = self.temp();
             let in_params = self.temp();
             let k = self.temp();
@@ -7997,14 +7786,14 @@ tr_done_{idx}:"#).unwrap();
         self.emit_orm_failure_check(&result_reg, &entity.table_name, "tinox_orm_query_failed", &conn_reg, ctx)?;
         writeln!(&mut self.ir, "  call void @tinox_db_release_stmt_conn(i8* {conn_reg})").unwrap();
 
-        match chain.terminal.as_str() {
-            "count" => {
+        match plan.terminal {
+            Terminal::Count => {
                 let n = self.temp();
                 writeln!(&mut self.ir, "  {n} = call i64 @tinox_db_getval_int(i8* {result_reg}, i64 0, i64 0)").unwrap();
                 writeln!(&mut self.ir, "  call void @tinox_db_free(i8* {result_reg})").unwrap();
                 Ok((n, "i64".to_string()))
             }
-            "first" => {
+            Terminal::First => {
                 let from_row_fn = format!("{}_fromRow", entity.class_name);
                 let obj_reg = self.temp();
                 writeln!(&mut self.ir, "  {obj_reg} = call i8* @{from_row_fn}(i8* {result_reg}, i64 0)").unwrap();
@@ -8013,7 +7802,7 @@ tr_done_{idx}:"#).unwrap();
                 writeln!(&mut self.ir, "  {as_i64ptr} = ptrtoint i8* {obj_reg} to i64").unwrap();
                 Ok((as_i64ptr, "i64".to_string()))
             }
-            _ => {
+            Terminal::List => {
                 // "list" — build a List using Tinox array convention:
                 // layout: [length | elem0 | elem1 | ... | elemN-1]
                 // returned pointer points to elem0; length lives at index -1.
@@ -8116,8 +7905,8 @@ tr_done_{idx}:"#).unwrap();
             writeln!(&mut self.ir, "  {id_ptr} = getelementptr i64, i64* {entity_ptr}, i64 {id_slot}").unwrap();
             let id_val = self.temp();
             writeln!(&mut self.ir, "  {id_val} = load i64, i64* {id_ptr}").unwrap();
-            let id_param = self.temp();
-            writeln!(&mut self.ir, "  {id_param} = call i8* @tinox_int_to_param(i64 {id_val})").unwrap();
+            let id_codec = entity.fields.get(id_slot).map(FieldCodec::of).unwrap_or(FieldCodec::Int);
+            let id_param = self.entity_param_string(&id_codec, &id_val);
             let params_arr = self.temp();
             writeln!(&mut self.ir, "  {params_arr} = call i8** @tinox_params_alloc(i64 1)").unwrap();
             writeln!(&mut self.ir, "  call void @tinox_params_set(i8** {params_arr}, i64 0, i8* {id_param})").unwrap();
@@ -8381,62 +8170,22 @@ tr_done_{idx}:"#).unwrap();
         let entities = self.entity_entries.clone();
         for entity in &entities {
             let cn = entity.class_name.clone();
-            let table = entity.table_name.clone();
             let fields = entity.fields.clone();
 
-            // SELECT sql
-            let cols: Vec<String> = fields.iter().map(|f| f.column_name.clone()).collect();
-            let select_sql = format!("SELECT {} FROM {}", cols.join(", "), table);
-            self.emit_sql_const_fn(&format!("{cn}_selectSql"), &select_sql);
-
-            // INSERT sql (exclude @GeneratedValue fields)
-            let ins_fields: Vec<&EntityFieldEntry> = fields.iter().filter(|f| !f.is_generated).collect();
-            let ins_cols: Vec<&str> = ins_fields.iter().map(|f| f.column_name.as_str()).collect();
-            let ins_phs: Vec<String> = (1..=ins_fields.len()).map(|i| format!("${i}")).collect();
-            let id_fields: Vec<&EntityFieldEntry> = fields.iter().filter(|f| f.is_id).collect();
-            // A composite key is supplied by the caller, so there is no generated id to read back.
-            let composite = id_fields.len() > 1;
-            let insert_sql = format!(
-                "INSERT INTO {table} ({}) VALUES ({}){}",
-                ins_cols.join(", "),
-                ins_phs.join(", "),
-                if composite { "" } else { " RETURNING id" }
-            );
-            self.emit_sql_const_fn(&format!("{cn}_insertSql"), &insert_sql);
-
-            // UPDATE sql (non-id fields in SET, every id field in WHERE)
-            let non_id: Vec<&EntityFieldEntry> = fields.iter().filter(|f| !f.is_id).collect();
-            let set_clauses: Vec<String> = non_id.iter().enumerate().map(|(i, f)| format!("{} = ${}", f.column_name, i + 1)).collect();
-            let key_where = |first: usize| -> String {
-                if id_fields.is_empty() {
-                    return format!("id = ${first}");
-                }
-                id_fields.iter().enumerate()
-                    .map(|(i, f)| format!("{} = ${}", f.column_name, first + i))
-                    .collect::<Vec<_>>()
-                    .join(" AND ")
-            };
-            let update_sql = format!(
-                "UPDATE {table} SET {} WHERE {}",
-                set_clauses.join(", "),
-                key_where(non_id.len() + 1)
-            );
-            self.emit_sql_const_fn(&format!("{cn}_updateSql"), &update_sql);
-
-            // DELETE sql
-            let delete_sql = format!("DELETE FROM {table} WHERE {}", key_where(1));
-            self.emit_sql_const_fn(&format!("{cn}_deleteSql"), &delete_sql);
-
-            if composite {
-                let exists_sql = format!("SELECT 1 FROM {table} WHERE {}", key_where(1));
-                self.emit_sql_const_fn(&format!("{cn}_existsSql"), &exists_sql);
-                self.emit_entity_to_key_params(&cn, &fields);
+            let statements = orm_plan::entity_statements(entity);
+            self.emit_sql_const_fn(&format!("{cn}_selectSql"), &statements.select);
+            self.emit_sql_const_fn(&format!("{cn}_insertSql"), &statements.insert);
+            self.emit_sql_const_fn(&format!("{cn}_updateSql"), &statements.update);
+            self.emit_sql_const_fn(&format!("{cn}_deleteSql"), &statements.delete);
+            if let Some(exists_sql) = &statements.exists {
+                self.emit_sql_const_fn(&format!("{cn}_existsSql"), exists_sql);
+                self.emit_entity_param_fn(&format!("{cn}_toKeyParams"), "i64* %entity", &orm_plan::key_binds(&fields), false);
             }
 
             // fromRow and toParams
             self.emit_entity_from_row(&cn, &fields);
-            self.emit_entity_to_params(&cn, &fields);
-            self.emit_entity_to_update_params(&cn, &fields);
+            self.emit_entity_param_fn(&format!("{cn}_toParams"), "i64* %entity, i64* %out_n", &orm_plan::insert_binds(&fields), true);
+            self.emit_entity_param_fn(&format!("{cn}_toUpdateParams"), "i64* %entity", &orm_plan::update_binds(&fields), false);
         }
     }
 
@@ -8473,10 +8222,7 @@ tr_done_{idx}:"#).unwrap();
         for (col_idx, field) in fields.iter().enumerate() {
             let fptr = self.temp();
             writeln!(&mut self.ir, "  {fptr} = getelementptr i64, i64* {ptr}, i64 {col_idx}").unwrap();
-            if field.enum_name.is_some() {
-                // an enum has no empty value; 0 matches no variant
-                writeln!(&mut self.ir, "  store i64 0, i64* {fptr}").unwrap();
-            } else if field.field_llvm_type == "i8*" {
+            if FieldCodec::of(field) == FieldCodec::Text {
                 let label = format!("__orm_empty_{}", self.strings.len());
                 self.strings.insert(label.clone(), String::new());
                 let empty = self.temp();
@@ -8485,6 +8231,8 @@ tr_done_{idx}:"#).unwrap();
                 writeln!(&mut self.ir, "  {as_int} = ptrtoint i8* {empty} to i64").unwrap();
                 writeln!(&mut self.ir, "  store i64 {as_int}, i64* {fptr}").unwrap();
             } else {
+                // 0 is the empty value of every other codec: null for String?, 0.0 for Float64,
+                // and no variant for an enum.
                 writeln!(&mut self.ir, "  store i64 0, i64* {fptr}").unwrap();
             }
         }
@@ -8493,151 +8241,99 @@ tr_done_{idx}:"#).unwrap();
         for (col_idx, field) in fields.iter().enumerate() {
             let fptr = self.temp();
             writeln!(&mut self.ir, "  {fptr} = getelementptr i64, i64* {ptr}, i64 {col_idx}").unwrap();
-            match field.field_llvm_type.as_str() {
-                "i8*" if field.enum_name.is_some() => {
+            let stored = match FieldCodec::of(field) {
+                FieldCodec::Enum(enum_name) => {
                     // text column -> variant; an unknown name fails hard inside parse
-                    let enum_name = field.enum_name.as_deref().unwrap_or_default();
                     let val = self.temp();
                     writeln!(&mut self.ir, "  {val} = call i8* @tinox_db_getval(i8* %result, i64 %row_idx, i64 {col_idx})").unwrap();
                     let variant = self.temp();
                     writeln!(&mut self.ir, "  {variant} = call i64 @{}{enum_name}_parse(i8* {val})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
-                    writeln!(&mut self.ir, "  store i64 {variant}, i64* {fptr}").unwrap();
+                    variant
                 }
-                "i8*" => {
+                FieldCodec::Text => {
                     let val = self.temp();
                     writeln!(&mut self.ir, "  {val} = call i8* @tinox_db_getval(i8* %result, i64 %row_idx, i64 {col_idx})").unwrap();
                     let as_int = self.temp();
                     writeln!(&mut self.ir, "  {as_int} = ptrtoint i8* {val} to i64").unwrap();
-                    writeln!(&mut self.ir, "  store i64 {as_int}, i64* {fptr}").unwrap();
+                    as_int
                 }
-                _ => {
+                FieldCodec::NullableText => {
+                    // SQL NULL -> null; an empty string stays an empty string.
+                    let is_null = self.temp();
+                    let val = self.temp();
+                    let picked = self.temp();
+                    let as_int = self.temp();
+                    writeln!(&mut self.ir, "  {is_null} = call i1 @tinox_db_is_null(i8* %result, i64 %row_idx, i64 {col_idx})").unwrap();
+                    writeln!(&mut self.ir, "  {val} = call i8* @tinox_db_getval(i8* %result, i64 %row_idx, i64 {col_idx})").unwrap();
+                    writeln!(&mut self.ir, "  {picked} = select i1 {is_null}, i8* null, i8* {val}").unwrap();
+                    writeln!(&mut self.ir, "  {as_int} = ptrtoint i8* {picked} to i64").unwrap();
+                    as_int
+                }
+                FieldCodec::Float => {
+                    let val = self.temp();
+                    let bits = self.temp();
+                    writeln!(&mut self.ir, "  {val} = call double @tinox_db_getval_float(i8* %result, i64 %row_idx, i64 {col_idx})").unwrap();
+                    writeln!(&mut self.ir, "  {bits} = bitcast double {val} to i64").unwrap();
+                    bits
+                }
+                FieldCodec::Int => {
                     // Direct int64 read — no string conversion
                     let ival = self.temp();
                     writeln!(&mut self.ir, "  {ival} = call i64 @tinox_db_getval_int(i8* %result, i64 %row_idx, i64 {col_idx})").unwrap();
-                    writeln!(&mut self.ir, "  store i64 {ival}, i64* {fptr}").unwrap();
+                    ival
                 }
-            }
+            };
+            writeln!(&mut self.ir, "  store i64 {stored}, i64* {fptr}").unwrap();
         }
         writeln!(&mut self.ir, "  ret i8* {raw}").unwrap();
         writeln!(&mut self.ir, "}}").unwrap();
         writeln!(&mut self.ir).unwrap();
     }
 
-    fn emit_entity_to_params(&mut self, class_name: &str, fields: &[EntityFieldEntry]) {
-        // INSERT variant: exclude @GeneratedValue fields; slot_idx = field position in struct
-        let ins_fields: Vec<(usize, &EntityFieldEntry)> = fields.iter()
-            .enumerate()
-            .filter(|(_, f)| !f.is_generated)
-            .collect();
-        let n = ins_fields.len();
-        writeln!(&mut self.ir, "define i8** @{class_name}_toParams(i64* %entity, i64* %out_n) {{").unwrap();
+    /// A `{Class}_to*Params` function: one driver parameter per planned field bind, in order.
+    /// `with_count` adds the `%out_n` out-parameter of the INSERT variant.
+    fn emit_entity_param_fn(&mut self, fn_name: &str, params: &str, binds: &[orm_plan::FieldBind], with_count: bool) {
+        writeln!(&mut self.ir, "define i8** @{fn_name}({params}) {{").unwrap();
         writeln!(&mut self.ir, "entry.tnx:").unwrap();
         let arr = self.temp();
-        writeln!(&mut self.ir, "  {arr} = call i8** @tinox_params_alloc(i64 {n})").unwrap();
-        for (param_idx, (slot_idx, field)) in ins_fields.iter().enumerate() {
+        writeln!(&mut self.ir, "  {arr} = call i8** @tinox_params_alloc(i64 {})", binds.len()).unwrap();
+        for (param_idx, (slot_idx, codec)) in binds.iter().enumerate() {
             let fptr = self.temp();
             let fval = self.temp();
             writeln!(&mut self.ir, "  {fptr} = getelementptr i64, i64* %entity, i64 {slot_idx}").unwrap();
             writeln!(&mut self.ir, "  {fval} = load i64, i64* {fptr}").unwrap();
-            let pstr = if let Some(enum_name) = field.enum_name.as_deref() {
-                let s = self.temp();
-                writeln!(&mut self.ir, "  {s} = call i8* @{}{enum_name}_name(i64 {fval})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
-                s
-            } else if field.field_llvm_type == "i8*" {
-                let s = self.temp();
-                writeln!(&mut self.ir, "  {s} = inttoptr i64 {fval} to i8*").unwrap();
-                s
-            } else {
-                let s = self.temp();
-                writeln!(&mut self.ir, "  {s} = call i8* @tinox_int_to_param(i64 {fval})").unwrap();
-                s
-            };
+            let pstr = self.entity_param_string(codec, &fval);
             writeln!(&mut self.ir, "  call void @tinox_params_set(i8** {arr}, i64 {param_idx}, i8* {pstr})").unwrap();
         }
-        writeln!(&mut self.ir, "  store i64 {n}, i64* %out_n").unwrap();
+        if with_count {
+            writeln!(&mut self.ir, "  store i64 {}, i64* %out_n", binds.len()).unwrap();
+        }
         writeln!(&mut self.ir, "  ret i8** {arr}").unwrap();
         writeln!(&mut self.ir, "}}").unwrap();
         writeln!(&mut self.ir).unwrap();
     }
 
-    /// The `i8*` bind-parameter string for one entity field value (enum name, string, or int).
-    fn entity_param_string(&mut self, field: &EntityFieldEntry, fval: &str) -> String {
+    /// The `i8*` bind parameter for one entity slot value (the slot's raw i64 bits).
+    fn entity_param_string(&mut self, codec: &FieldCodec, fval: &str) -> String {
         let s = self.temp();
-        if let Some(enum_name) = field.enum_name.as_deref() {
-            writeln!(&mut self.ir, "  {s} = call i8* @{}{enum_name}_name(i64 {fval})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
-        } else if field.field_llvm_type == "i8*" {
-            writeln!(&mut self.ir, "  {s} = inttoptr i64 {fval} to i8*").unwrap();
-        } else {
-            writeln!(&mut self.ir, "  {s} = call i8* @tinox_int_to_param(i64 {fval})").unwrap();
+        match codec {
+            FieldCodec::Enum(enum_name) => {
+                writeln!(&mut self.ir, "  {s} = call i8* @{}{enum_name}_name(i64 {fval})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
+            }
+            // A null `String?` is a null pointer, which every driver binds as SQL NULL.
+            FieldCodec::Text | FieldCodec::NullableText => {
+                writeln!(&mut self.ir, "  {s} = inttoptr i64 {fval} to i8*").unwrap();
+            }
+            FieldCodec::Int => {
+                writeln!(&mut self.ir, "  {s} = call i8* @tinox_int_to_param(i64 {fval})").unwrap();
+            }
+            FieldCodec::Float => {
+                let d = self.temp();
+                writeln!(&mut self.ir, "  {d} = bitcast i64 {fval} to double").unwrap();
+                writeln!(&mut self.ir, "  {s} = call i8* @tinox_float_to_param(double {d})").unwrap();
+            }
         }
         s
-    }
-
-    /// Composite keys: the bind parameters of every @Id field, in declaration order.
-    fn emit_entity_to_key_params(&mut self, class_name: &str, fields: &[EntityFieldEntry]) {
-        let id_fields: Vec<(usize, &EntityFieldEntry)> = fields.iter().enumerate().filter(|(_, f)| f.is_id).collect();
-        writeln!(&mut self.ir, "define i8** @{class_name}_toKeyParams(i64* %entity) {{").unwrap();
-        writeln!(&mut self.ir, "entry.tnx:").unwrap();
-        let arr = self.temp();
-        writeln!(&mut self.ir, "  {arr} = call i8** @tinox_params_alloc(i64 {})", id_fields.len()).unwrap();
-        for (key_idx, (slot_idx, field)) in id_fields.iter().enumerate() {
-            let fptr = self.temp();
-            let fval = self.temp();
-            writeln!(&mut self.ir, "  {fptr} = getelementptr i64, i64* %entity, i64 {slot_idx}").unwrap();
-            writeln!(&mut self.ir, "  {fval} = load i64, i64* {fptr}").unwrap();
-            let pstr = self.entity_param_string(field, &fval);
-            writeln!(&mut self.ir, "  call void @tinox_params_set(i8** {arr}, i64 {key_idx}, i8* {pstr})").unwrap();
-        }
-        writeln!(&mut self.ir, "  ret i8** {arr}").unwrap();
-        writeln!(&mut self.ir, "}}").unwrap();
-        writeln!(&mut self.ir).unwrap();
-    }
-
-    /// UPDATE variant of `emit_entity_to_params`: non-id fields (in field order,
-    /// matching `SET col = $1, ...`), then the @Id field's current value last
-    /// (matching the `WHERE id = $N` placeholder in `{class}_updateSql`).
-    fn emit_entity_to_update_params(&mut self, class_name: &str, fields: &[EntityFieldEntry]) {
-        let non_id: Vec<(usize, &EntityFieldEntry)> = fields.iter()
-            .enumerate()
-            .filter(|(_, f)| !f.is_id)
-            .collect();
-        let id_fields: Vec<(usize, &EntityFieldEntry)> = fields.iter().enumerate().filter(|(_, f)| f.is_id).collect();
-        let n = non_id.len() + id_fields.len();
-        writeln!(&mut self.ir, "define i8** @{class_name}_toUpdateParams(i64* %entity) {{").unwrap();
-        writeln!(&mut self.ir, "entry.tnx:").unwrap();
-        let arr = self.temp();
-        writeln!(&mut self.ir, "  {arr} = call i8** @tinox_params_alloc(i64 {n})").unwrap();
-        for (param_idx, (slot_idx, field)) in non_id.iter().enumerate() {
-            let fptr = self.temp();
-            let fval = self.temp();
-            writeln!(&mut self.ir, "  {fptr} = getelementptr i64, i64* %entity, i64 {slot_idx}").unwrap();
-            writeln!(&mut self.ir, "  {fval} = load i64, i64* {fptr}").unwrap();
-            let pstr = if let Some(enum_name) = field.enum_name.as_deref() {
-                let s = self.temp();
-                writeln!(&mut self.ir, "  {s} = call i8* @{}{enum_name}_name(i64 {fval})", tinox_parser::ENUM_HELPER_PREFIX).unwrap();
-                s
-            } else if field.field_llvm_type == "i8*" {
-                let s = self.temp();
-                writeln!(&mut self.ir, "  {s} = inttoptr i64 {fval} to i8*").unwrap();
-                s
-            } else {
-                let s = self.temp();
-                writeln!(&mut self.ir, "  {s} = call i8* @tinox_int_to_param(i64 {fval})").unwrap();
-                s
-            };
-            writeln!(&mut self.ir, "  call void @tinox_params_set(i8** {arr}, i64 {param_idx}, i8* {pstr})").unwrap();
-        }
-        for (key_idx, (slot_idx, field)) in id_fields.iter().enumerate() {
-            let fptr = self.temp();
-            let fval = self.temp();
-            writeln!(&mut self.ir, "  {fptr} = getelementptr i64, i64* %entity, i64 {slot_idx}").unwrap();
-            writeln!(&mut self.ir, "  {fval} = load i64, i64* {fptr}").unwrap();
-            let pstr = self.entity_param_string(field, &fval);
-            writeln!(&mut self.ir, "  call void @tinox_params_set(i8** {arr}, i64 {}, i8* {pstr})", non_id.len() + key_idx).unwrap();
-        }
-        writeln!(&mut self.ir, "  ret i8** {arr}").unwrap();
-        writeln!(&mut self.ir, "}}").unwrap();
-        writeln!(&mut self.ir).unwrap();
     }
 
     /// Alternative entry point `class Main { fnc main() -> Int32 { ... } }`
@@ -18004,152 +17700,6 @@ struct FinallyTarget {
     /// (code, destination label, finally depth of the destination's loop)
     /// recorded while generating the try body/catch clauses (issue #454).
     jumps: Vec<(usize, String, usize)>,
-}
-
-// ─── ORM: compile-time lambda→SQL translation ────────────────────────────────
-
-/// Largest page a compile-time `limit(n)` may request.
-const ORM_MAX_PAGE_SIZE: i64 = 10_000;
-
-/// Describes an ORM query chain unwound from `DB.of(T).filter(...).orderBy(...).limit(n).list()`
-#[derive(Debug, Clone)]
-struct OrmChain {
-    entity_class: String,
-    /// (lambda_param_name, lambda_body_expr)
-    filters: Vec<(String, Expr)>,
-    /// (col_name, is_desc)
-    order_by: Vec<(String, bool)>,
-    limit: Option<i64>,
-    offset_val: Option<i64>,
-    /// terminal operation: "list" | "first" | "count"
-    terminal: String,
-    /// Parts of the chain that cannot be lowered to SQL; reported as a compile error instead of
-    /// being dropped (a dropped filter would return rows the caller excluded).
-    problems: Vec<String>,
-}
-
-/// Try to unwind a `DB.of(T).filter(...).orderBy(...).limit(n).list()` chain
-/// into an OrmChain descriptor. Returns None if the expr is not an ORM chain.
-fn try_extract_orm_chain(expr: &Expr, terminal: &str) -> Option<OrmChain> {
-    let mut chain = OrmChain {
-        entity_class: String::new(),
-        filters: Vec::new(),
-        order_by: Vec::new(),
-        limit: None,
-        offset_val: None,
-        terminal: terminal.to_string(),
-        problems: Vec::new(),
-    };
-    unwind_orm_chain(expr, &mut chain)?;
-    if chain.entity_class.is_empty() { None } else { Some(chain) }
-}
-
-fn unwind_orm_chain(expr: &Expr, chain: &mut OrmChain) -> Option<()> {
-    match &expr.node {
-        ExprKind::MethodCall { obj, method, args } => {
-            match method.as_str() {
-                "filter" => {
-                    if let Some(ExprKind::Lambda { params, body, .. }) = args.first().map(|a| &a.node) {
-                        let param_name = params.first().map(|p| p.name.clone()).unwrap_or_default();
-                        chain.filters.push((param_name, *body.clone()));
-                    } else {
-                        chain.problems.push("filter(...) needs a lambda such as `p => p.name == \"x\"`".to_string());
-                    }
-                    unwind_orm_chain(obj, chain)
-                }
-                "orderBy" | "orderByDesc" => {
-                    let desc = method == "orderByDesc";
-                    let mut field = None;
-                    if let Some(ExprKind::Lambda { params, body, .. }) = args.first().map(|a| &a.node) {
-                        if let ExprKind::FieldAccess { obj: o, field: f } = &body.node {
-                            if matches!(&o.node, ExprKind::Ident(n) if params.first().is_some_and(|p| p.name == *n)) {
-                                field = Some(f.clone());
-                            }
-                        }
-                    }
-                    match field {
-                        Some(f) => chain.order_by.push((f, desc)),
-                        None => chain.problems.push(format!("{method}(...) needs a lambda that returns one entity field, such as `p => p.name`")),
-                    }
-                    unwind_orm_chain(obj, chain)
-                }
-                "limit" => {
-                    match args.first().map(|a| &a.node) {
-                        Some(ExprKind::Literal(Literal::Integer(n))) if (1..=ORM_MAX_PAGE_SIZE).contains(n) => chain.limit = Some(*n),
-                        Some(ExprKind::Literal(Literal::Integer(n))) => chain.problems.push(format!("limit({n}) is outside the allowed page size 1..={ORM_MAX_PAGE_SIZE}")),
-                        _ => chain.problems.push("limit(...) must be an integer literal (the SQL text is fixed at compile time)".to_string()),
-                    }
-                    unwind_orm_chain(obj, chain)
-                }
-                "offset" => {
-                    match args.first().map(|a| &a.node) {
-                        Some(ExprKind::Literal(Literal::Integer(n))) if *n >= 0 => chain.offset_val = Some(*n),
-                        _ => chain.problems.push("offset(...) must be a non-negative integer literal (the SQL text is fixed at compile time)".to_string()),
-                    }
-                    unwind_orm_chain(obj, chain)
-                }
-                "of" => {
-                    // `DB.of(ClassName)` — the dot spelling. Kept only so
-                    // this function still understands an AST built before
-                    // the `::`-only rule; new code lands in the EnumValue
-                    // arm below.
-                    if let ExprKind::Ident(db_name) = &obj.node {
-                        if db_name == "DB" {
-                            if let Some(ExprKind::Ident(class_name)) = args.first().map(|a| &a.node) {
-                                chain.entity_class = class_name.clone();
-                                return Some(());
-                            }
-                        }
-                    }
-                    None
-                }
-                _ => None,
-            }
-        }
-        // `DB::of(ClassName)` — the same chain root written with `::`, which
-        // the parser produces as an EnumValue node, not a MethodCall.
-        //
-        // This arm is why enforcing `::` for static calls was not a pure
-        // rename: `DB.of` was the ONLY spelling the ORM interception ever
-        // recognised, so rewriting call sites to `DB::of` made every query
-        // fall through to the generic static-call path, which emitted
-        // `call @DB_of(i64 %<EntityClass>)` against an entity class name
-        // used as if it were a value -- undefined-SSA, caught by the IR
-        // verifier rather than miscompiled, but broken all the same (all
-        // nine orm_sqlite_* e2e cases at once).
-        ExprKind::EnumValue { enum_name, variant, args, .. }
-            if enum_name == "DB" && variant == "of" =>
-        {
-            if let Some(ExprKind::Ident(class_name)) = args.first().map(|a| &a.node) {
-                chain.entity_class = class_name.clone();
-                return Some(());
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-/// Extract the column name for `param.field` in a lambda body.
-fn orm_extract_field<'a>(expr: &Expr, param: &str, fields: &'a [EntityFieldEntry]) -> Option<&'a str> {
-    if let ExprKind::FieldAccess { obj, field } = &expr.node {
-        if let ExprKind::Ident(name) = &obj.node {
-            if name == param {
-                return fields.iter().find(|f| f.field_name == *field).map(|f| f.column_name.as_str());
-            }
-        }
-    }
-    None
-}
-
-/// The enum type of the entity field `param.field` in a lambda body, if it is an enum field.
-fn orm_extract_enum(expr: &Expr, param: &str, fields: &[EntityFieldEntry]) -> Option<String> {
-    if let ExprKind::FieldAccess { obj, field } = &expr.node {
-        if matches!(&obj.node, ExprKind::Ident(name) if name == param) {
-            return fields.iter().find(|f| f.field_name == *field).and_then(|f| f.enum_name.clone());
-        }
-    }
-    None
 }
 
 pub fn gen(source: &SourceFile) -> Result<CodeGen, ErrorBag> {
