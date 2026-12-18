@@ -703,6 +703,9 @@ loop
 
 ## Foreign Function Interface
 
+The versioned C ABI of `runtime.h` and the ownership rules for native code are specified in
+[docs/c-abi.md](c-abi.md) (`TINOX_ABI_VERSION`, #800).
+
 `extern fn` declares a C function; the linker resolves the symbol. Link the
 library with the `[native]` table of `tinox.toml` (`libs`, `lib_dirs`,
 `rpath`, `pkg_config`, `objects`, `sources`; see the README).
