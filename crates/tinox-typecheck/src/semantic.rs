@@ -1,7 +1,7 @@
 //! Explicit semantic facts carried across the cached frontend/lowering boundary.
 use crate::{TypeChecker, ValueType};
 use std::collections::HashMap;
-use tinox_parser::{Expr, ExprKind, Literal, Type, UnaryOp};
+use tinox_parser::{BinaryOp, Expr, ExprKind, Literal, Type, UnaryOp};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedCall {
@@ -58,6 +58,31 @@ pub struct DeclarationId {
     pub file: String,
     pub owner: Option<String>,
     pub name: String,
+}
+
+/// Recognize a signed integer literal or a UInt64 literal lowered to a cast.
+pub fn integer_literal(expr: &Expr) -> Option<i128> {
+    match &expr.node {
+        ExprKind::Literal(Literal::Integer(value)) => Some(i128::from(*value)),
+        ExprKind::Literal(Literal::Byte(value)) => Some(i128::from(*value)),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => match operand.node {
+            ExprKind::Literal(Literal::Integer(value)) => Some(-i128::from(value)),
+            _ => None,
+        },
+        ExprKind::Cast { expr, ty: Type::UInt64 } => match expr.node {
+            ExprKind::Literal(Literal::Integer(value)) => Some(i128::from(value as u64)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn invalid_shift_count(count: &Expr, bits: u8) -> Option<String> {
+    let count = integer_literal(count)?;
+    if (0..i128::from(bits)).contains(&count) {
+        return None;
+    }
+    Some(format!("shift count {count} is out of range for a {bits}-bit value (0..{})", bits - 1))
 }
 
 /// Checked promotion shared by arithmetic and comparisons. Both operands are
@@ -380,7 +405,10 @@ impl TypeChecker {
                 .cloned()
                 .unwrap_or(ValueType::Any)
         };
-        if let ExprKind::Binary { lhs, rhs, .. } = &expr.node {
+        if let ExprKind::Binary { op, lhs, rhs } = &expr.node {
+            if matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::ShrArith) {
+                return;
+            }
             let left = node_type(lhs);
             let right = node_type(rhs);
             if let Some(operand) = ValueType::literal_adapted_promotion(&left, lhs, &right, rhs)

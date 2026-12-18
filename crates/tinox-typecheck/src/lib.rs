@@ -3118,6 +3118,19 @@ impl TypeChecker {
                 let lhs_ty = self.infer_type(lhs);
                 let rhs_ty = self.infer_type(rhs);
                 self.check_binary_op(op, &lhs_ty, &rhs_ty, expr.span);
+                if matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::ShrArith) {
+                    if rhs_ty.is_integer() {
+                        let bits = match lhs_ty {
+                            ValueType::Int => Some(64),
+                            ValueType::Integer { bits, .. } => Some(bits),
+                            _ => None,
+                        };
+                        if let Some(message) = bits.and_then(|bits| semantic::invalid_shift_count(rhs, bits)) {
+                            self.errors.push(Error::new(rhs.span, message));
+                        }
+                    }
+                    return lhs_ty;
+                }
                 let arithmetic = matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod);
                 match ValueType::literal_adapted_promotion(&lhs_ty, lhs, &rhs_ty, rhs) {
                     Some(narrow) if arithmetic => narrow,
@@ -4803,17 +4816,15 @@ impl TypeChecker {
             BinaryOp::Sub
             | BinaryOp::Mul
             | BinaryOp::Div
-            | BinaryOp::Mod
-            | BinaryOp::Shl
-            | BinaryOp::Shr
-            | BinaryOp::ShrArith => {
+            | BinaryOp::Mod => {
                 (lhs.is_integer() || lhs.is_float())
                     && (rhs.is_integer() || rhs.is_float())
             }
             BinaryOp::And | BinaryOp::Or => {
                 matches!(lhs, ValueType::Bool) && matches!(rhs, ValueType::Bool)
             }
-            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::Xor => {
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::Xor
+            | BinaryOp::Shl | BinaryOp::Shr | BinaryOp::ShrArith => {
                 lhs.is_integer() && rhs.is_integer()
             }
             BinaryOp::Eq | BinaryOp::Ne => {
