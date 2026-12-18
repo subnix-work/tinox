@@ -1,0 +1,11 @@
+class Main
+{
+    fnc main() -> Int32
+    {
+        const a: Float64 = 2.0
+        const b: Float64 = 3.0
+        println(a == a)
+        println(a != b)
+        return 0
+    }
+}

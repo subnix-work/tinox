@@ -116,3 +116,26 @@ minimal e2e regressions remain in place; these four contracts complement them.
 The process-group helper targets the Unix platforms already used by the
 compiler/runtime. LLVM tools and the normal native link dependencies are
 required; absence fails visibly rather than skipping coverage.
+
+## Versioned rule index
+
+[rules.json](rules.json) maps the numbered rules in the
+[language reference](../../../docs/SPEC.md#language-conformance-rules) to two
+distinct fixtures each. Every case has a hand-derived expectation. An
+execution case supplies the exact stdout and exit status, and optionally an
+expected stderr substring. A build rejection supplies a diagnostic substring
+and must exit with status 1 without creating an executable. The indexed cases
+use the same isolated runner and three modes as the composition cases.
+
+Run only the indexed cases with:
+
+```sh
+cargo test --profile ci -p tinox --test semantic_matrix indexed_language_rules
+```
+
+`make docs-check` checks IDs against the reference, validates the fixture
+paths, and detects drift in the generated
+[versioned summary](../../../docs/current/language-rules.json). Use
+`make docs-generate` after changing the index or the compiler version.
+The summary records planned coverage for the compiler version. The matrix
+test supplies the execution result for the current toolchain and platform.

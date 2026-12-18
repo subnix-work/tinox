@@ -1,0 +1,124 @@
+{
+  "compiler_version": "2.9.11",
+  "modes": [
+    "debug",
+    "release",
+    "checked"
+  ],
+  "rule_count": 7,
+  "rules": [
+    {
+      "boundary": {
+        "exit": 0,
+        "oracle": "256 modulo 256 is zero.",
+        "source": "tests/fixtures/semantic_matrix/rules/wrap-uint8/Main.tnx",
+        "stdout": "0\n"
+      },
+      "id": "ARITH-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "128 has bit pattern 0x80 in eight bits, interpreted as signed -128.",
+        "source": "tests/fixtures/semantic_matrix/rules/wrap-int8/Main.tnx",
+        "stdout": "-128\n"
+      },
+      "title": "Integer addition"
+    },
+    {
+      "boundary": {
+        "exit": 0,
+        "oracle": "IEEE 754 makes NaN unordered, signed zeros equal and same-sign infinities equal. Inequality complements equality in both widths.",
+        "source": "tests/e2e/float_equality/Main.tnx",
+        "stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+      },
+      "id": "EQUAL-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "Two equals itself and differs from three.",
+        "source": "tests/fixtures/semantic_matrix/rules/finite-equality/Main.tnx",
+        "stdout": "true\ntrue\n"
+      },
+      "title": "Floating-point equality"
+    },
+    {
+      "boundary": {
+        "build_error": "found null",
+        "oracle": "Null is incompatible with a declared non-null String.",
+        "source": "tests/fixtures/semantic_matrix/rules/nonnull/Main.tnx"
+      },
+      "id": "NULL-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "An empty string is a value. Only the absent binding equals null.",
+        "source": "tests/fixtures/semantic_matrix/rules/nullable/Main.tnx",
+        "stdout": "false\ntrue\n"
+      },
+      "title": "Nullable strings"
+    },
+    {
+      "boundary": {
+        "exit": 0,
+        "oracle": "Both list aliases observe three elements after push, four after the function appends, then three after pop.",
+        "source": "tests/e2e/array_alias_reference_semantics/Main.tnx",
+        "stdout": "3\n3\n4\n4\n3\n"
+      },
+      "id": "MUTATE-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "The appended element increases the shared length to three. Both aliases observe writes to the list and class.",
+        "source": "tests/fixtures/semantic_matrix/aliasing/Main.tnx",
+        "stdout": "3\n7\n9\n6\n"
+      },
+      "title": "Local reference aliasing"
+    },
+    {
+      "boundary": {
+        "exit": 1,
+        "oracle": "The finalizer runs once and the unhandled String terminates the program.",
+        "source": "tests/fixtures/semantic_matrix/rules/uncaught/Main.tnx",
+        "stderr_contains": "Uncaught error: fixture failure",
+        "stdout": "cleanup\n"
+      },
+      "id": "ERROR-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "Cleanup runs inside-out before the pending return. A return in the finalizer replaces the pending value.",
+        "source": "tests/e2e/try_finally_return/Main.tnx",
+        "stdout": "inner finally\nouter finally\n1\ng finally\n10\nfinally-val\n"
+      },
+      "title": "Exception cleanup"
+    },
+    {
+      "boundary": {
+        "exit": 0,
+        "oracle": "Writing true affects the first slot and a subsequent fresh binding starts false.",
+        "source": "tests/fixtures/semantic_matrix/rules/overwrite-default/Main.tnx",
+        "stdout": "false\ntrue\nfalse\n"
+      },
+      "id": "INIT-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "Numeric defaults are zero, the empty string has length zero and the Boolean default is false.",
+        "source": "tests/e2e/uninitialized_var_defaults/Main.tnx",
+        "stdout": "0\n0\n0\nfalse\n"
+      },
+      "title": "Local default values"
+    },
+    {
+      "boundary": {
+        "exit": 0,
+        "oracle": "The worker runs once. Both awaits retrieve the same completed result.",
+        "source": "tests/fixtures/semantic_matrix/rules/await-twice/Main.tnx",
+        "stdout": "called\n7\n7\n"
+      },
+      "id": "TASK-001",
+      "positive": {
+        "exit": 0,
+        "oracle": "The typed task adds two to forty.",
+        "source": "tests/fixtures/semantic_matrix/rules/await-once/Main.tnx",
+        "stdout": "42\n"
+      },
+      "title": "Typed task results"
+    }
+  ],
+  "suite": "crates/tinox/tests/semantic_matrix.rs::indexed_language_rules"
+}

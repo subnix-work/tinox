@@ -1,0 +1,11 @@
+class Main
+{
+    fnc main() -> Int32
+    {
+        const present: String? = ""
+        const absent: String? = null
+        println(present == null)
+        println(absent == null)
+        return 0
+    }
+}
