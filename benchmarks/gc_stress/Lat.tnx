@@ -1,15 +1,38 @@
+import tinox.core.debug
+
 // Nearest-rank intervals for per-batch mutator latency. Bucket zero holds only zero.
 class Lat
 {
     var buckets: List<Int64>
     var maxUs: Int64
     var total: Int64
+    // Memory snapshot taken by the workload while its live set is still referenced (#797).
+    var memory: String
 
     fnc create() -> Lat
     {
         var b: List<Int64> = []
         for i in 0..41 { b.push(0) }
-        return Lat { buckets: b, maxUs: 0, total: 0 }
+        return Lat { buckets: b, maxUs: 0, total: 0, memory: "" }
+    }
+
+    // The collector's own pause histogram (#797), in the same buckets. Other threads may finish a
+    // collection while the buckets are read, so the total is the sum of what was read, not
+    // gcPauseCount(). The maximum is read last, so it bounds every pause that was counted.
+    fnc collectorPauses() -> Lat
+    {
+        var b: List<Int64> = []
+        var total = 0
+        for k in 0..41
+        {
+            const n = Debug::gcPauseBucket(k)
+            b.push(n)
+            total = total + n
+        }
+        const maxNs = Debug::gcPauseMaxNanos()
+        var maxUs = maxNs / 1000
+        if (maxNs % 1000 != 0) { maxUs = maxUs + 1 }
+        return Lat { buckets: b, maxUs: maxUs, total: total, memory: "" }
     }
 
     fn add(ns: Int64) -> Nothing
@@ -68,7 +91,13 @@ class Lat
 
     fn summary() -> String
     {
-        if (this.total == 0) { return " lat_samples=0" }
-        return " lat_samples=" + this.total.toString() + this.interval("lat_p50", 500) + this.interval("lat_p99", 990) + this.interval("lat_p999", 999) + " lat_max_us=" + this.maxUs.toString()
+        return this.summaryAs("lat")
+    }
+
+    // The same fields with another prefix (`pause` for the collector's own histogram).
+    fn summaryAs(prefix: String) -> String
+    {
+        if (this.total == 0) { return " " + prefix + "_samples=0" }
+        return " " + prefix + "_samples=" + this.total.toString() + this.interval(prefix + "_p50", 500) + this.interval(prefix + "_p99", 990) + this.interval(prefix + "_p999", 999) + " " + prefix + "_max_us=" + this.maxUs.toString()
     }
 }

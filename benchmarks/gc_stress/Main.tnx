@@ -1,7 +1,9 @@
 // GC stress workloads (compare TINOX_GC=tinox with TINOX_GC=boehm). WORKLOAD=<name> SCALE=<n> THREADS=<t>
+// SEED=<n> (optional) replaces the workload's fixed default seed.
 // Prints one key=value line; benchmarks/gc_stress/run.py adds CPU time and peak RSS from outside.
 import tinox.core.debug
 import tinox.core.env
+import tinox.core.fs
 import Node
 import Lat
 
@@ -44,6 +46,7 @@ class Main
                 t0 = t1
             }
         }
+        lat.memory = Main::snapshot()
         return sum + ring.len()
     }
 
@@ -59,6 +62,7 @@ class Main
             sum = (sum + Main::check(t)) % 1000000007
             lat.add(tinox_clock_nanos() - t0)
         }
+        lat.memory = Main::snapshot()
         return (sum + Main::check(longLived)) % 1000000007
     }
 
@@ -67,7 +71,7 @@ class Main
     {
         var heap: List<Node> = []
         for i in 0..live { heap.push(Main::make(0, i)) }
-        var seed: Int64 = 42
+        var seed: Int64 = Main::seed(42)
         var t0 = tinox_clock_nanos()
         for i in 0..n
         {
@@ -80,6 +84,7 @@ class Main
                 t0 = t1
             }
         }
+        lat.memory = Main::snapshot()
         var sum = 0
         for h in heap { sum = (sum + h.value) % 1000000007 }
         return sum
@@ -101,6 +106,7 @@ class Main
                 t0 = t1
             }
         }
+        lat.memory = Main::snapshot()
         return m.len()
     }
 
@@ -120,7 +126,8 @@ class Main
             sum = (sum + s.len()) % 1000000007
             lat.add(tinox_clock_nanos() - t0)
         }
-        return sum
+        lat.memory = Main::snapshot()
+        return (sum + window.len()) % 1000000007
     }
 
     // Mixed sizes with random survival: fragmentation / RSS behaviour.
@@ -128,7 +135,7 @@ class Main
     {
         var window: List<List<Int64>> = []
         for i in 0..20000 { window.push([]) }
-        var seed: Int64 = 7
+        var seed: Int64 = Main::seed(7)
         var sum = 0
         var t0 = tinox_clock_nanos()
         for i in 0..n
@@ -147,7 +154,93 @@ class Main
                 t0 = t1
             }
         }
-        return sum
+        lat.memory = Main::snapshot()
+        return (sum + window.len()) % 1000000007
+    }
+
+    // SEED from the environment, else the workload's fixed default (Park-Miller needs 1..2^31-2).
+    fnc seed(fallback: Int64) -> Int64
+    {
+        const text = Env::getVar("SEED")
+        if (text == "") { return fallback }
+        const s = text.toInt() % 2147483646
+        if (s < 1) { return fallback }
+        return s
+    }
+
+    // Long-lived heap in shuffled order (#797): `live` subtrees are allocated, then a
+    // Fisher-Yates permutation decides the order in which they are referenced, so neighbouring
+    // list slots point to unrelated heap addresses. n rounds replace a random 1/64 of the slots
+    // with fresh subtrees of random depth and walk the whole heap in shuffled order.
+    fnc shuffled(live: Int64, n: Int64, lat: Lat) -> Int64
+    {
+        var seed: Int64 = Main::seed(2024)
+        var order: List<Int64> = []
+        for i in 0..live { order.push(i) }
+        var pos = live - 1
+        while (pos > 0)
+        {
+            seed = (seed * 16807) % 2147483647
+            const j = seed % (pos + 1)
+            const t = order[pos]
+            order[pos] = order[j]
+            order[j] = t
+            pos = pos - 1
+        }
+        var heap: List<Node> = []
+        for k in 0..live { heap.push(Main::make(order[k] % 3, order[k])) }
+        var sum = 0
+        for r in 0..n
+        {
+            const t0 = tinox_clock_nanos()
+            const replaced = live / 64
+            for k in 0..replaced
+            {
+                seed = (seed * 16807) % 2147483647
+                const slot = seed % live
+                heap[slot] = Main::make(seed % 4, slot + r)
+            }
+            for h in heap { sum = (sum + h.value) % 1000000007 }
+            lat.add(tinox_clock_nanos() - t0)
+        }
+        lat.memory = Main::snapshot()
+        return (sum + heap.len()) % 1000000007
+    }
+
+    // memory.max of this process's cgroup v2 ("max" = unlimited, "none" = no cgroup v2 file).
+    // run.py compares it with the limit it asked for, so a limit that did not apply fails the run.
+    fnc cgroupMemoryMax() -> String
+    {
+        for line in Fs::readFile("/proc/self/cgroup").split("\n")
+        {
+            if (line.startsWith("0::"))
+            {
+                const file = "/sys/fs/cgroup" + line.substring(3, line.len()) + "/memory.max"
+                if (Fs::isFile(file)) { return Fs::readFile(file).trim() }
+            }
+        }
+        return "none"
+    }
+
+    // Memory snapshot (#797), taken by a workload while its live set is still referenced; see
+    // benchmarks/gc_stress/README.md for the source of each field. Collections, allocated bytes
+    // and the pause histogram are read before the forced collection, so they cover the workload
+    // only; live/heap bytes and RSS are read after it.
+    fnc snapshot() -> String
+    {
+        const collections = Debug::gcCollections()
+        const allocated = Debug::gcAllocatedBytes()
+        const pauses = Lat::collectorPauses().summaryAs("pause")
+        gcCollect()
+        const status = Fs::readFile("/proc/self/status")
+        var rss = 0
+        var hwm = 0
+        for line in status.split("\n")
+        {
+            if (line.startsWith("VmRSS:")) { rss = line.substring(6, line.len()).trim().split(" ")[0].toInt() }
+            if (line.startsWith("VmHWM:")) { hwm = line.substring(6, line.len()).trim().split(" ")[0].toInt() }
+        }
+        return " cg_memory_max=" + Main::cgroupMemoryMax() + " collections=" + collections.toString() + " alloc_bytes=" + allocated.toString() + " live_bytes=" + Debug::gcLiveBytes().toString() + " used_estimate_bytes=" + Debug::gcUsedEstimateBytes().toString() + " heap_bytes=" + Debug::gcHeapBytes().toString() + " rss_post_kib=" + rss.toString() + " rss_hwm_kib=" + hwm.toString() + pauses
     }
 
     fnc threadWork(id: Int64, n: Int64) -> Int64
@@ -195,11 +288,14 @@ class Main
         else if (w == "mapchurn") { check = Main::mapchurn(scale, lat) }
         else if (w == "bigblocks") { check = Main::bigblocks(scale, lat) }
         else if (w == "fragment") { check = Main::fragment(scale, lat) }
+        else if (w == "shuffled") { check = Main::shuffled(500000, scale, lat) }
         else if (w == "liveheap-threads") { check = Main::liveThreads(nthreads, 2000000, scale) }
         else if (w == "threads") { check = Main::threads(nthreads, scale) }
         else { throw "unknown WORKLOAD " + w }
         const wallMs = (tinox_clock_nanos() - started) / 1000000
-        println("workload=" + w + " scale=" + scale.toString() + " threads=" + nthreads.toString() + " wall_ms=" + wallMs.toString() + " collections=" + Debug::gcCollections().toString() + lat.summary() + " check=" + check.toString())
+        // Threaded workloads keep their histograms per worker: snapshot the process afterwards.
+        if (lat.memory == "") { lat.memory = Main::snapshot() }
+        println("workload=" + w + " scale=" + scale.toString() + " threads=" + nthreads.toString() + " wall_ms=" + wallMs.toString() + lat.memory + lat.summary() + " check=" + check.toString())
         return 0
     }
 }
