@@ -1,0 +1,6 @@
+class Node
+{
+    var value: Int64
+    var label: String
+    var next: List<Node>
+}

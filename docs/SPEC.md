@@ -756,7 +756,8 @@ the collector has no thread support; calls nest. Without it a collection
 neither scans that thread's stack nor stops it, which crashes or corrupts
 memory. **Never keep the only reference to a Tinox heap object in memory the
 collector does not scan** (`malloc`, C++ objects, a plain C queue): copy the
-data out or hand Tinox an `Int64` handle instead.
+data out or hand Tinox an `Int64` handle instead. `docs/gc-roots.md` lists what
+both collectors scan and the native patterns that are not roots.
 
 **Heap objects** (classes, lists, maps) are Tinox-internal layouts; only
 functions provided by the Tinox runtime should read them. For your own

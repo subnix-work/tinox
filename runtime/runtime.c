@@ -115,6 +115,9 @@ struct LocalThread {
     LocalThread* next;
     pid_t tid;
     uintptr_t stack_lo, stack_hi, tls_lo, tls_hi, stopped_sp;
+    // Static TLS blocks of the shared objects loaded at registration (#795); malloc'd.
+    struct LocalRange* module_tls;
+    size_t module_tls_count;
     _Atomic int state;
     // Allocation fast path: while in_alloc is set the collector may not park this thread, because
     // the owned span is in a transient state. A signal that arrives meanwhile sets deferred and
@@ -193,17 +196,74 @@ static void local_await(LocalThread* t, int pending) {
         local_wait(&t->state, pending, &timeout);
 }
 
+// Address ranges a collection scans besides stacks, registers and the executable's own data.
+typedef struct LocalRange { uintptr_t lo, hi; } LocalRange;
+typedef struct { LocalRange* items; size_t count, capacity; } LocalRanges;
+
+static void ranges_push(LocalRanges* r, uintptr_t lo, uintptr_t hi) {
+    if (lo >= hi) return;
+    if (r->count == r->capacity) {
+        size_t capacity = r->capacity ? r->capacity * 2 : 16;
+        LocalRange* items = reallocarray(r->items, capacity, sizeof(*items));
+        if (!items) local_fatal("tinox GC: root range allocation failed\n");
+        r->items = items;
+        r->capacity = capacity;
+    }
+    r->items[r->count++] = (LocalRange){lo, hi};
+}
+
+// The calling thread's static TLS: the executable's block (tls_lo/tls_hi) and, since #795, the
+// block of every shared object with a PT_TLS segment that is allocated for this thread. TLS of a
+// library dlopen'd after the thread registered is allocated lazily and is not covered.
 static int local_tls(struct dl_phdr_info* info, size_t size, void* raw) {
     (void)size;
-    if (*info->dlpi_name) return 0;
     LocalThread* t = raw;
     for (unsigned i = 0; i < info->dlpi_phnum; i++) {
-        if (info->dlpi_phdr[i].p_type == PT_TLS) {
-            t->tls_lo = (uintptr_t)info->dlpi_tls_data;
-            t->tls_hi = t->tls_lo + info->dlpi_phdr[i].p_memsz;
+        if (info->dlpi_phdr[i].p_type != PT_TLS || !info->dlpi_tls_data) continue;
+        uintptr_t lo = (uintptr_t)info->dlpi_tls_data, hi = lo + info->dlpi_phdr[i].p_memsz;
+        if (!*info->dlpi_name) {
+            t->tls_lo = lo;
+            t->tls_hi = hi;
+        } else {
+            LocalRanges r = {t->module_tls, t->module_tls_count, t->module_tls_count};
+            ranges_push(&r, lo, hi);
+            t->module_tls = r.items;
+            t->module_tls_count = r.count;
         }
     }
-    return 1;
+    return 0;
+}
+
+// Writable PT_LOAD segments of the loaded shared objects (#795). Boehm scans them too: a native
+// library may keep a managed pointer only in its own global. The executable's are covered by
+// __data_start.._end. PT_GNU_RELRO is left out: it is read-only once relocated, so no pointer can
+// be stored there later, and it is most of a library's writable image (libcrypto: 469 of 486 KiB).
+// Rebuilt before every collection, before any thread is parked: a parked thread could hold the
+// loader lock that dl_iterate_phdr takes, and a dlopen or dlclose since the last collection must
+// be reflected.
+static int local_library_data(struct dl_phdr_info* info, size_t size, void* raw) {
+    (void)size;
+    if (!*info->dlpi_name) return 0;
+    uintptr_t relro_lo = 0, relro_hi = 0;
+    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
+        if (ph->p_type == PT_GNU_RELRO) {
+            relro_lo = info->dlpi_addr + ph->p_vaddr;
+            relro_hi = relro_lo + ph->p_memsz;
+        }
+    }
+    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_W)) continue;
+        uintptr_t lo = info->dlpi_addr + ph->p_vaddr, hi = lo + ph->p_memsz;
+        if (relro_lo < relro_hi && relro_lo < hi && lo < relro_hi) {
+            ranges_push(raw, lo, relro_lo > lo ? relro_lo : lo);
+            ranges_push(raw, relro_hi < hi ? relro_hi : hi, hi);
+        } else {
+            ranges_push(raw, lo, hi);
+        }
+    }
+    return 0;
 }
 static void local_register(void) {
     if (getpid() != local_pid) local_fatal("tinox GC: unsupported process attachment\n");
@@ -244,6 +304,7 @@ static void local_unregister(void* unused) {
     *slot = t->next;
     local_self = NULL;
     pthread_mutex_unlock(&local_lock);
+    free(t->module_tls);
     free(t);
 }
 static void local_init(void) {
@@ -873,6 +934,8 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
         return;
     }
     LocalMark m = {.first = UINTPTR_MAX};
+    LocalRanges libraries = {0};
+    dl_iterate_phdr(local_library_data, &libraries);
     unsigned workers = local_bytes >= LOCAL_PARALLEL_BYTES ? mark_pool_prepare() : 0;
     // Running threads add at most LOCAL_GATE_OBJECTS objects each before they block on the lock.
     size_t work_slots = traceable_count + threads * (LOCAL_GATE_OBJECTS + 8);
@@ -905,6 +968,8 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
         local_retire(t);
     m.roots = true;
     local_scan(&m, (uintptr_t)__data_start, (uintptr_t)_end);
+    for (size_t i = 0; i < libraries.count; i++)
+        local_scan(&m, libraries.items[i].lo, libraries.items[i].hi);
     local_scan(&m, (uintptr_t)registers, (uintptr_t)(registers + 1));
     for (LocalThread* t = local_threads; t; t = t->next) {
         uintptr_t sp = t == local_self ? own_sp : t->stopped_sp;
@@ -912,6 +977,8 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
             local_fatal("tinox GC: unsupported alternate stack\n");
         local_scan(&m, sp, t->stack_hi);
         local_scan(&m, t->tls_lo, t->tls_hi);
+        for (size_t i = 0; i < t->module_tls_count; i++)
+            local_scan(&m, t->module_tls[i].lo, t->module_tls[i].hi);
     }
     m.roots = false;
     for (size_t i = 0; i < large_count; i++)
@@ -925,6 +992,7 @@ static __attribute__((noinline)) void local_collect_from(uintptr_t own_sp, const
     }
     free(m.work);
     free(m.sorted);
+    free(libraries.items);
     for (unsigned h = 0; h < SPAN_BUCKETS; h++) {
         for (LocalSpan *s = span_index[h], *next; s; s = next) {
             next = s->hash_next;
@@ -1012,7 +1080,11 @@ static void* local_allocate_trace(size_t n, uint64_t trace, bool permanent) {
     if (slot_bytes <= SMALL_LIMIT && !permanent) return local_allocate_small(n, slot_bytes, trace);
     local_lock_heap();
     if (local_since >= local_threshold) local_collect_locked();
-    LocalBlock* b = calloc(1, sizeof(*b) + n);
+    // Two spare words after the payload: the collector accepts a pointer one past the end, and
+    // malloc's own bookkeeping (libc's top chunk and bins, scanned with the shared objects' data
+    // since #795) points at the start of the next chunk, whose prev_size word overlaps the last
+    // word of this one. With 16 bytes of slack that address always lies past the end.
+    LocalBlock* b = calloc(1, sizeof(*b) + n + 2 * sizeof(uintptr_t));
     if (!b) local_fatal("tinox GC: allocation failed\n");
     b->size = n;
     b->atomic = !trace;
@@ -18953,6 +19025,24 @@ static void gc_pause_event(GC_EventType event) {
 }
 #endif
 
+#if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
+#include <link.h>
+// Boehm scans a thread's static TLS only where glibc puts it inside the thread's stack block, which
+// is not the case for the main thread: there native `_Thread_local` storage (the executable's or a
+// shared library's) was not a root (#795). The main thread lives as long as the process, so its
+// blocks are registered once; libraries loaded later get their TLS lazily and stay uncovered.
+static int boehm_main_tls(struct dl_phdr_info* info, size_t size, void* unused) {
+    (void)size;
+    (void)unused;
+    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+        if (info->dlpi_phdr[i].p_type != PT_TLS || !info->dlpi_tls_data) continue;
+        char* lo = info->dlpi_tls_data;
+        GC_add_roots(lo, lo + info->dlpi_phdr[i].p_memsz);
+    }
+    return 0;
+}
+#endif
+
 static void tinox_mem_init(void) {
 #if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
     // Before GC_INIT, so a collection during initialization is timed too.
@@ -18962,6 +19052,7 @@ static void tinox_mem_init(void) {
 #if !defined(TINOX_NO_GC) && !defined(TINOX_LOCAL_GC)
     // Lets foreign threads join the collector via tinox_thread_attach().
     GC_allow_register_threads();
+    dl_iterate_phdr(boehm_main_tls, NULL);
 #endif
     tinox_gc_register_thread_roots();
 }
