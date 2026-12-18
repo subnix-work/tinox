@@ -16557,6 +16557,128 @@ char* tinox_cli_get_positional(int32_t index) {
     return NULL;
 }
 
+// ---- Strict @Command parsing (#793, Bug 555) ----
+// tinox_cli_begin validates argv against the declared options before any field is set: an
+// unknown option, an option without its value or a malformed number is a usage error (message on
+// stderr, exit status 2), never a silent default. Only options that take a value consume the next
+// token, so a Bool flag before a positional no longer swallows it. A token "-<digit>..." is a
+// value (a negative number), not an option.
+static const char* tinox_cli_name = "";
+static const char* tinox_cli_value_options = ""; // '\n'-separated, e.g. "--name\n-n\n"
+static const char* tinox_cli_flag_options = "";
+
+static int tinox_cli_listed(const char* list, const char* token) {
+    size_t len = strlen(token);
+    for (const char* p = list; *p;) {
+        const char* end = strchr(p, '\n');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n == len && strncmp(p, token, n) == 0) return 1;
+        if (!end) break;
+        p = end + 1;
+    }
+    return 0;
+}
+
+static int tinox_cli_is_option(const char* token) {
+    return token[0] == '-' && token[1] != '\0' && !(token[1] >= '0' && token[1] <= '9');
+}
+
+__attribute__((noreturn, format(printf, 1, 2)))
+static void tinox_cli_usage_error(const char* fmt, ...) {
+    fflush(stdout);
+    fprintf(stderr, "%s: ", tinox_cli_name);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "\nTry '%s --help'.\n", tinox_cli_name);
+    exit(2);
+}
+
+// `positionals`: number of declared @Argument positions; a further positional is an error.
+void tinox_cli_begin(const char* name, const char* value_options, const char* flag_options, int64_t positionals) {
+    tinox_cli_name = name;
+    tinox_cli_value_options = value_options;
+    tinox_cli_flag_options = flag_options;
+    int64_t seen = 0;
+    for (int i = 1; i < _tinox_argc; i++) {
+        const char* token = _tinox_argv[i];
+        if (!tinox_cli_is_option(token)) {
+            if (++seen > positionals) tinox_cli_usage_error("unexpected argument '%s'", token);
+            continue;
+        }
+        if (tinox_cli_listed(value_options, token)) {
+            if (i + 1 >= _tinox_argc || (_tinox_argv[i + 1][0] == '-' && _tinox_argv[i + 1][1] == '-'))
+                tinox_cli_usage_error("option %s needs a value", token);
+            i++;
+        } else if (!tinox_cli_listed(flag_options, token)) {
+            tinox_cli_usage_error("unknown option %s", token);
+        }
+    }
+}
+
+// Value of a value-taking option (validated by tinox_cli_begin), NULL when absent; a missing
+// required option is a usage error. The last occurrence wins.
+char* tinox_cli_option_value(const char* long_name, const char* short_name, int64_t required) {
+    char* found = NULL;
+    for (int i = 1; i < _tinox_argc; i++) {
+        const char* token = _tinox_argv[i];
+        if (!tinox_cli_is_option(token)) continue;
+        int value = tinox_cli_listed(tinox_cli_value_options, token);
+        if ((*long_name && strcmp(token, long_name) == 0) || (*short_name && strcmp(token, short_name) == 0))
+            found = _tinox_argv[i + 1];
+        if (value) i++;
+    }
+    if (!found && required)
+        tinox_cli_usage_error("missing required option %s", *long_name ? long_name : short_name);
+    return found;
+}
+
+// `narrow` = the field is Int32.
+static int64_t tinox_cli_parse_int(const char* what, const char* text, int64_t narrow) {
+    errno = 0;
+    char* end = NULL;
+    long long v = strtoll(text, &end, 10);
+    if (end == text || *end != '\0' || errno == ERANGE)
+        tinox_cli_usage_error("%s expects an integer, got '%s'", what, text);
+    if (narrow && (v < INT32_MIN || v > INT32_MAX))
+        tinox_cli_usage_error("%s is out of range for Int32: %s", what, text);
+    return (int64_t)v;
+}
+
+// Integer option: `current` (the field's default) when absent.
+int64_t tinox_cli_option_int(const char* long_name, const char* short_name, int64_t required, int64_t current, int64_t narrow) {
+    char* text = tinox_cli_option_value(long_name, short_name, required);
+    if (!text) return current;
+    char what[256];
+    snprintf(what, sizeof what, "option %s", *long_name ? long_name : short_name);
+    return tinox_cli_parse_int(what, text, narrow);
+}
+
+// Positional argument `index` (0-based; option tokens and their values are skipped), NULL when
+// absent; a missing required argument is a usage error.
+char* tinox_cli_positional_value(int32_t index, int64_t required, const char* name) {
+    int pos = 0;
+    for (int i = 1; i < _tinox_argc; i++) {
+        const char* token = _tinox_argv[i];
+        if (tinox_cli_is_option(token)) {
+            if (tinox_cli_listed(tinox_cli_value_options, token)) i++;
+            continue;
+        }
+        if (pos++ == index) return _tinox_argv[i];
+    }
+    if (required) tinox_cli_usage_error("missing required argument <%s>", name);
+    return NULL;
+}
+
+int64_t tinox_cli_positional_int(int32_t index, int64_t required, const char* name, int64_t current, int64_t narrow) {
+    char* text = tinox_cli_positional_value(index, required, name);
+    if (!text) return current;
+    char what[256];
+    snprintf(what, sizeof what, "argument <%s>", name);
+    return tinox_cli_parse_int(what, text, narrow);
+}
+
 // Prints a single help line "  -s, --long-name   description"
 void tinox_cli_print_option(const char* names, const char* description) {
     printf("  %-22s  %s\n", names, description ? description : "");

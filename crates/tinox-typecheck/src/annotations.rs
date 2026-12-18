@@ -2372,11 +2372,71 @@ fn collect_name_enums(decls: &[tinox_parser::Decl], out: &mut HashSet<String>) {
     }
 }
 
-fn field_type_to_cli_str(ty: &Type) -> String {
+/// CLI binding of an `@Option`/`@Argument` field; `None` for an unsupported type
+/// (rejected by `validate_cli_command`).
+fn cli_field_type(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::Bool => "Bool".to_string(),
-        Type::String => "String".to_string(),
-        _ => "Int".to_string(),
+        Type::Bool => Some("Bool"),
+        Type::String => Some("String"),
+        Type::Int64 => Some("Int64"),
+        Type::Int32 => Some("Int32"),
+        _ => None,
+    }
+}
+
+fn field_type_to_cli_str(ty: &Type) -> String {
+    cli_field_type(ty).unwrap_or("Unsupported").to_string()
+}
+
+/// `@Command` classes (#793): supported `@Option`/`@Argument` field types and the `run()` entry.
+fn validate_cli_command(c: &tinox_parser::Class, errors: &mut Vec<Error>) {
+    let Some(command) = c.annotations.iter().find(|a| a.name == "Command") else {
+        for field in &c.fields {
+            if let Some(a) = field.annotations.iter().find(|a| matches!(a.name.as_str(), "Option" | "Argument")) {
+                errors.push(Error::new(a.span, format!("@{} field '{}' needs a @Command class", a.name, field.name)));
+            }
+        }
+        return;
+    };
+    for field in &c.fields {
+        for a in field.annotations.iter().filter(|a| matches!(a.name.as_str(), "Option" | "Argument")) {
+            match cli_field_type(&field.field_type) {
+                None => errors.push(Error::new(
+                    a.span,
+                    format!("@{} field '{}' must be Bool, String, Int64 or Int32", a.name, field.name),
+                )),
+                Some("Bool") if a.name == "Argument" => errors.push(Error::new(
+                    a.span,
+                    format!("@Argument field '{}' cannot be Bool; use an @Option flag", field.name),
+                )),
+                Some("Bool") if matches!(a.args.get(2), Some(AnnotationArg::Literal(Literal::Bool(true)))) => errors.push(Error::new(
+                    a.span,
+                    format!("@Option flag '{}' cannot be required", field.name),
+                )),
+                _ => {}
+            }
+            if a.name == "Option" {
+                let names = match a.args.first() {
+                    Some(AnnotationArg::Literal(Literal::String(s))) => s.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                if names.is_empty() || names.iter().any(|n| !n.starts_with('-') || n == "-" || n == "--" || n.as_bytes().get(1).is_some_and(u8::is_ascii_digit)) {
+                    errors.push(Error::new(a.span, format!("@Option on '{}' needs names like \"--name,-n\"", field.name)));
+                }
+                if names.iter().any(|n| matches!(n.as_str(), "--help" | "-h" | "--version")) {
+                    errors.push(Error::new(a.span, format!("@Option on '{}' redefines a built-in flag (--help, -h, --version)", field.name)));
+                }
+            } else if !matches!(a.args.first(), Some(AnnotationArg::Literal(Literal::Integer(i))) if *i >= 0) {
+                errors.push(Error::new(a.span, format!("@Argument on '{}' needs a non-negative position", field.name)));
+            }
+        }
+    }
+    let run_ok = c.methods.iter().any(|m| m.name == "run" && !m.static_ && m.params.is_empty() && matches!(m.ret_type, Type::Int64));
+    if !run_ok {
+        errors.push(Error::new(
+            command.span,
+            format!("@Command class '{}' needs `fn run() -> Int64` (its result is the exit status)", c.name),
+        ));
     }
 }
 
@@ -2775,6 +2835,7 @@ fn validate_decl(processor: &AnnotationProcessor, decl: &tinox_parser::Decl, jso
         }
         DeclKind::Class(c) => {
             errors.extend(processor.validate(&c.annotations, AnnotationTarget::Class));
+            validate_cli_command(c, errors);
             if let Some(service) = c.annotations.iter().find(|a| a.name == "Service") {
                 if c.name != "Main" || !c.type_params.is_empty() || c.extends.is_some() {
                     errors.push(Error::new(
@@ -3959,8 +4020,14 @@ mod tests {
 
     #[test]
     fn test_validate_command_on_class_ok() {
+        let errors = valid("@Command(\"build\", \"build the project\")\nclass BuildCmd { fn run() -> Int64 { return 0 } }");
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn test_validate_command_needs_run() {
         let errors = valid("@Command(\"build\", \"build the project\")\nclass BuildCmd {}");
-        assert!(errors.is_empty());
+        assert!(errors.iter().any(|e| e.message.contains("needs `fn run() -> Int64`")), "{errors:?}");
     }
 
     #[test]
