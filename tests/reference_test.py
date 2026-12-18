@@ -18,6 +18,38 @@ class ReferenceChecks(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'compiler release'):
                 reference.check_spec_release(text, '1.2.3')
 
+    def test_language_index_rejects_missing_duplicate_and_stale_references(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'docs').mkdir()
+            matrix = root / 'tests/fixtures/semantic_matrix'
+            matrix.mkdir(parents=True)
+            spec = root / 'docs/SPEC.md'
+            spec.write_text('### INIT-001 Local defaults\n')
+            for name in ['valid.tnx', 'boundary.tnx']:
+                (matrix / name).write_text('')
+            def evidence(name):
+                return dict(source=str((matrix / name).relative_to(root)),
+                            exit=0, stdout='0\n', oracle='The default is zero.')
+            rule = dict(id='INIT-001', positive=evidence('valid.tnx'),
+                        boundary=evidence('boundary.tnx'))
+            index = matrix / 'rules.json'
+            index.write_text(json.dumps([rule]))
+            self.assertEqual(reference.language_rules(root, '2.9.11')['rule_count'], 1)
+            index.write_text(json.dumps([rule, rule]))
+            with self.assertRaisesRegex(ValueError, 'duplicate language rule'):
+                reference.language_rules(root, '2.9.11')
+            index.write_text(json.dumps([rule]))
+            spec.write_text('### INIT-002 Renamed rule\n')
+            with self.assertRaisesRegex(ValueError, 'rule references differ'):
+                reference.language_rules(root, '2.9.11')
+            spec.write_text('### INIT-001 Local defaults\n')
+            (matrix / 'boundary.tnx').unlink()
+            with self.assertRaisesRegex(ValueError, 'missing or invalid fixture'):
+                reference.language_rules(root, '2.9.11')
+
     def test_bundled_and_extended_release_manifests_resolve_their_own_sources(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const BUILD_LIMIT: Duration = Duration::from_secs(60);
 const RUN_LIMIT: Duration = Duration::from_secs(3);
@@ -24,16 +28,19 @@ impl Work {
         Self(path)
     }
     fn build(&self, case: &str, mode: &str, executable: &Path) -> Command {
+        let source = repository()
+            .join("tests/fixtures/semantic_matrix")
+            .join(case)
+            .join("Main.tnx");
+        self.build_source(&source, mode, executable)
+    }
+
+    fn build_source(&self, source: &Path, mode: &str, executable: &Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tinox"));
         command
             .current_dir(&self.0)
             .arg("build")
-            .arg(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/semantic_matrix")
-                    .join(case)
-                    .join("Main.tnx"),
-            )
+            .arg(source)
             .args(match mode {
                 "debug" => vec!["--debug"],
                 "checked" => vec!["--checked"],
@@ -235,4 +242,75 @@ fn timeout_is_distinct_from_successful_empty_output() {
         "{infinite:?}"
     );
     assert!(!conforms(&infinite, ""));
+}
+
+#[derive(serde::Deserialize)]
+struct Rule {
+    id: String,
+    positive: Evidence,
+    boundary: Evidence,
+}
+
+#[derive(serde::Deserialize)]
+struct Evidence {
+    source: PathBuf,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Outcome {
+    BuildError {
+        build_error: String,
+    },
+    Execution {
+        exit: i32,
+        stdout: String,
+        stderr_contains: Option<String>,
+    },
+}
+
+#[test]
+fn indexed_language_rules() {
+    let rules: Vec<Rule> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/semantic_matrix/rules.json"
+    ))
+    .unwrap();
+    let work = Work::new();
+    for rule in rules {
+        for (role, evidence) in [("positive", rule.positive), ("boundary", rule.boundary)] {
+            for mode in ["debug", "release", "checked"] {
+                let name = format!("{}-{role}-{mode}", rule.id);
+                let exe = work.0.join(&name);
+                let source = repository().join(&evidence.source);
+                let build = capture(work.build_source(&source, mode, &exe), &work, BUILD_LIMIT);
+                assert!(!build.timed_out, "{name} build: {build:?}");
+                match &evidence.outcome {
+                    Outcome::BuildError { build_error } => {
+                        assert_eq!(build.code, Some(1), "{name}: {build:?}");
+                        assert!(build.stderr.contains(build_error), "{name}: {build:?}");
+                        assert!(!exe.exists(), "{name}: executable from rejected build");
+                    }
+                    Outcome::Execution {
+                        exit,
+                        stdout,
+                        stderr_contains,
+                    } => {
+                        assert_eq!(build.code, Some(0), "{name} build: {build:?}");
+                        let result = capture(Command::new(exe), &work, RUN_LIMIT);
+                        assert!(!result.timed_out, "{name}: {result:?}");
+                        assert_eq!(result.code, Some(*exit), "{name}: {result:?}");
+                        assert_eq!(&result.stdout, stdout, "{name}: {result:?}");
+                        match stderr_contains {
+                            Some(message) => {
+                                assert!(result.stderr.contains(message), "{name}: {result:?}")
+                            }
+                            None => assert!(result.stderr.is_empty(), "{name}: {result:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

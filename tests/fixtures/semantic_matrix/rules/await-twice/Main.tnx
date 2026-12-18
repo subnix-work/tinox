@@ -1,0 +1,15 @@
+class Main
+{
+    async fnc answer() -> Int64
+    {
+        println("called")
+        return 7
+    }
+    fnc main() -> Int32
+    {
+        const task: Task<Int64> = spawn Main::answer()
+        println(await task)
+        println(await task)
+        return 0
+    }
+}

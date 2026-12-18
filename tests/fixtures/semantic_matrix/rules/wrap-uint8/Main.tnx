@@ -1,0 +1,9 @@
+class Main
+{
+    fnc main() -> Int32
+    {
+        const x: UInt8 = 255
+        println(x + 1)
+        return 0
+    }
+}

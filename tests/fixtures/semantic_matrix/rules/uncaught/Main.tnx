@@ -1,0 +1,9 @@
+class Main
+{
+    fnc main() -> Int32
+    {
+        try { throw "fixture failure" }
+        finally { println("cleanup") }
+        return 0
+    }
+}

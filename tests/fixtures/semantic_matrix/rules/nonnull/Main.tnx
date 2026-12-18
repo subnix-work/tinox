@@ -1,0 +1,8 @@
+class Main
+{
+    fnc main() -> Int32
+    {
+        const value: String = null
+        return 0
+    }
+}

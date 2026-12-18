@@ -238,6 +238,50 @@ def json_text(value):
     return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True) + '\n'
 
 
+def language_rules(root, version):
+    """Validate links between the reference and the executable matrix."""
+    matrix = root / 'tests/fixtures/semantic_matrix'
+    rules = json.loads((matrix / 'rules.json').read_text())
+    spec = (root / 'docs/SPEC.md').read_text()
+    headings = re.findall(r'^### ([A-Z]+-\d{3}) (.+)$', spec, re.M)
+    titles = dict(headings)
+    ids = [row['id'] for row in rules]
+    if len(set(ids)) != len(ids) or len(titles) != len(headings):
+        raise ValueError('duplicate language rule ID')
+    if set(ids) != titles.keys() or not ids:
+        raise ValueError(f'language rule references differ: {sorted(set(ids) ^ titles.keys())}')
+    for row in rules:
+        rule = row['id']
+        paths = []
+        for role in ('positive', 'boundary'):
+            evidence = row.get(role, {})
+            source = evidence.get('source', '')
+            path = root / source
+            if (not path.is_file() or path.suffix != '.tnx'
+                    or not any(path.resolve().is_relative_to(directory.resolve())
+                               for directory in (matrix, root / 'tests/e2e'))):
+                raise ValueError(f'{rule} {role}: missing or invalid fixture {source!r}')
+            if not evidence.get('oracle', '').strip():
+                raise ValueError(f'{rule} {role}: missing independent expectation')
+            if 'build_error' in evidence:
+                if role == 'positive' or not evidence['build_error'] or 'exit' in evidence or 'stdout' in evidence:
+                    raise ValueError(f'{rule} {role}: invalid build rejection')
+            elif type(evidence.get('exit')) is not int or not isinstance(evidence.get('stdout'), str):
+                raise ValueError(f'{rule} {role}: missing execution expectation')
+            elif role == 'positive' and evidence['exit'] != 0:
+                raise ValueError(f'{rule} {role}: expected a successful execution')
+            paths.append(path.resolve())
+        if paths[0] == paths[1]:
+            raise ValueError(f'{rule}: positive and boundary fixtures must differ')
+    return {
+        'compiler_version': version,
+        'modes': ['debug', 'release', 'checked'],
+        'rule_count': len(rules),
+        'rules': [dict(row, title=titles[row['id']]) for row in rules],
+        'suite': 'crates/tinox/tests/semantic_matrix.rs::indexed_language_rules',
+    }
+
+
 def artifacts(root, binary):
     metadata = json.loads(run(binary, 'reference'))
     modules = check_inventories(root)
@@ -261,6 +305,7 @@ def artifacts(root, binary):
         raise ValueError(f'AI guide exceeds {GUIDE_LIMIT} bytes: {size}')
     return {
         'docs/current/reference.json': json_text(metadata),
+        'docs/current/language-rules.json': json_text(language_rules(root, metadata['compiler_version'])),
         'docs/current/packages.json': json_text(dict(compiler_version=metadata['compiler_version'],
                                                     packages=inventory, module_sections=modules)),
         'docs/AI_GUIDE.md': guide,

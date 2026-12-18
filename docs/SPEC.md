@@ -1165,6 +1165,71 @@ with `fnc`. An instance `fn` that does use `this` needs its receiver; mixing
 the two shapes is an error whose message names the correct form. `static`, `ref` and `for (x in xs)` are not
 Tinox syntax: use `fnc`, a different identifier, and `for x in xs`.
 
+## Language conformance rules
+
+This index specifies the guarantees checked by the
+[semantic matrix](../tests/fixtures/semantic_matrix/README.md).
+The [versioned coverage summary](current/language-rules.json) links the
+positive and boundary fixtures and records their expected outcomes. The
+listed cases sample each rule.
+
+### ARITH-001 Integer addition
+
+Addition wraps at the integer result width. An integer literal that fits
+the other operand's narrow integer type uses that type for the operation.
+See [Numeric Semantics](#numeric-semantics).
+
+### EQUAL-001 Floating-point equality
+
+For Float32 and Float64, inequality complements equality. NaN compares
+unequal to every value, including itself. Signed zeros compare equal.
+Positive and negative infinity compare unequal.
+
+### NULL-001 Nullable strings
+
+A String? binding accepts a string or null. An empty string compares
+unequal to null. A String binding rejects a null literal at type checking.
+
+### MUTATE-001 Local reference aliasing
+
+Assigning a List or a class instance to another binding preserves object
+identity. A List passed to a method likewise retains its identity. Mutations
+to that shared object are visible through its other references.
+
+### ERROR-001 Exception cleanup
+
+A pending return or String exception runs enclosing finally blocks in
+order from innermost to outermost. An explicit return in a finally block
+replaces a pending return. An uncaught String exception terminates an
+ordinary executable with a diagnostic.
+
+### INIT-001 Local default values
+
+An uninitialized local var with a declared integer or floating-point type
+starts at zero. Bool starts at false and String starts empty. A later
+assignment changes that binding.
+
+### TASK-001 Typed task results
+
+Awaiting a Task<T> yields T. Awaiting an already completed task again
+returns its cached result without running the callee again.
+
+### Open design decisions
+
+- Shift-count validation and mixed-width promotion need broader coverage (#771).
+- Nullable values across collection operations and serialization need a
+  consistent contract (#772).
+- Object field initialization order and mutation through nested references
+  need more coverage (#781).
+- Channel closure, task failure observation and shared-memory ordering are
+  tracked separately (#775, #778, #779).
+
+### Implementation notes
+
+Tinox lowers integer addition to LLVM IR and runs spawned work on POSIX
+threads. These are implementation choices. The rules above constrain the
+observable results, including when a different lowering or scheduler is used.
+
 ## Tooling Notes
 
 `tinox fmt` is a layout-only formatter: it re-indents and normalizes spacing

@@ -1,0 +1,10 @@
+class Main
+{
+    async fnc answer(n: Int32) -> Int32 { return n + 2 }
+    fnc main() -> Int32
+    {
+        const task: Task<Int32> = spawn Main::answer(40)
+        println(await task)
+        return 0
+    }
+}

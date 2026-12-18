@@ -1,0 +1,13 @@
+class Main
+{
+    fnc main() -> Int32
+    {
+        var b: Bool
+        println(b)
+        b = true
+        println(b)
+        var c: Bool
+        println(c)
+        return 0
+    }
+}
