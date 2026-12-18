@@ -6,6 +6,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+// C ABI version of this header (#800, contract: docs/c-abi.md). It increases with every
+// incompatible change to a declaration below; additions keep it. runtime/abi.txt records the
+// declarations of the current version and scripts/c_abi.py checks them. Native code checks both
+// the header it was compiled against and the runtime it is linked with:
+//   #if TINOX_ABI_VERSION != 1
+//   #error "built for Tinox C ABI 1"
+//   #endif
+//   if (tinox_abi_version() != TINOX_ABI_VERSION) abort();
+#define TINOX_ABI_VERSION 1
+int64_t tinox_abi_version(void);
+
 // Memory management
 void* tinox_alloc(size_t size);
 void tinox_free(void* ptr);

@@ -2479,6 +2479,7 @@ impl TypeChecker {
     /// no C representation here, by name, instead of letting them fall
     /// through to a silently wrong `i64` in the generated `declare`.
     fn check_extern_signature(&mut self, f: &Function) {
+        const EXTERN_HINT: &str = "wrap the C function in one taking and returning only scalars, `String` or `Int64` handles (see docs/c-abi.md)";
         fn unsupported(ty: &Type) -> Option<&'static str> {
             match ty {
                 Type::Fn { .. } => Some("function types (a closure is not a C function pointer)"),
@@ -2496,19 +2497,19 @@ impl TypeChecker {
             if matches!(p.param_type, Type::Nothing) {
                 self.errors.push(Error::new(
                     f.span,
-                    format!("extern fn `{}`: parameter `{}` cannot be `Nothing`", f.name, p.name),
+                    format!("extern fn `{}`: parameter `{}` cannot be `Nothing`; {EXTERN_HINT}", f.name, p.name),
                 ));
             } else if let Some(what) = unsupported(&p.param_type) {
                 self.errors.push(Error::new(
                     f.span,
-                    format!("extern fn `{}`: parameter `{}` uses {what}, which has no C ABI representation", f.name, p.name),
+                    format!("extern fn `{}`: parameter `{}` uses {what}, which has no C ABI representation; {EXTERN_HINT}", f.name, p.name),
                 ));
             }
         }
         if let Some(what) = unsupported(&f.ret_type) {
             self.errors.push(Error::new(
                 f.span,
-                format!("extern fn `{}`: return type uses {what}, which has no C ABI representation", f.name),
+                format!("extern fn `{}`: return type uses {what}, which has no C ABI representation; {EXTERN_HINT}", f.name),
             ));
         }
     }

@@ -1183,6 +1183,12 @@ void* tinox_alloc(size_t size) {
     return GC_malloc(size);
 }
 
+// TINOX_ABI_VERSION of runtime/runtime.h (#800). runtime.c does not include the header; the
+// c_abi test compares both values from a native object compiled against the header.
+int64_t tinox_abi_version(void) {
+    return 1;
+}
+
 #ifdef TINOX_LOCAL_GC
 // One bit per 64-bit Tinox object slot. The compiler emits this call only
 // for complete layouts of at most 64 slots, selected at build time.

@@ -1,0 +1,92 @@
+// Tinox side of the C ABI compatibility fixture (#800); see abi.c and crates/tinox/tests/c_abi.rs.
+extern fn abi_header_version() -> Int64
+extern fn abi_runtime_version() -> Int64
+extern fn abi_widen_i8(v: Int8) -> Int64
+extern fn abi_widen_u8(v: UInt8) -> Int64
+extern fn abi_widen_i16(v: Int16) -> Int64
+extern fn abi_widen_u16(v: UInt16) -> Int64
+extern fn abi_widen_i32(v: Int32) -> Int64
+extern fn abi_widen_u32(v: UInt32) -> Int64
+extern fn abi_widen_bool(v: Bool) -> Int64
+extern fn abi_widen_char(v: Char) -> Int64
+extern fn abi_ret_i8() -> Int8
+extern fn abi_ret_u8() -> UInt8
+extern fn abi_ret_i16() -> Int16
+extern fn abi_ret_u16() -> UInt16
+extern fn abi_ret_i32() -> Int32
+extern fn abi_ret_u32() -> UInt32
+extern fn abi_ret_bool() -> Bool
+extern fn abi_ret_char() -> Char
+extern fn abi_i64_min(v: Int64) -> Int64
+extern fn abi_u64_max() -> UInt64
+extern fn abi_u64_half(v: UInt64) -> UInt64
+extern fn abi_f32_scale(x: Float32, by: Int32) -> Float32
+extern fn abi_mixed(a: Int8, b: Float64, c: UInt16, d: Float32, e: Int64, f: Bool) -> Float64
+extern fn abi_utf8_bytes(s: String) -> Int64
+extern fn abi_static_text() -> String
+extern fn abi_copy(s: String) -> String
+extern fn abi_retain(s: String)
+extern fn abi_retained() -> String
+extern fn abi_concat_length(a: String, b: String) -> Int64
+extern fn abi_foreign_thread(links: Int64, garbage: Int64) -> Int64
+extern fn abi_attach_known() -> Int64
+
+class Main
+{
+    fnc widen() -> Nothing
+    {
+        const i8: Int8 = -128
+        const u8: UInt8 = 255
+        const i16: Int16 = -32768
+        const u16: UInt16 = 65535
+        const i32: Int32 = -2147483648
+        const u32: UInt32 = 4294967295
+        const c: Char = 'é'
+        println("args: " + abi_widen_i8(i8).toString() + " " + abi_widen_u8(u8).toString() + " " + abi_widen_i16(i16).toString() + " " + abi_widen_u16(u16).toString() + " " + abi_widen_i32(i32).toString() + " " + abi_widen_u32(u32).toString() + " " + abi_widen_bool(true).toString() + " " + abi_widen_char(c).toString())
+        println("returns: " + (abi_ret_i8() as Int64).toString() + " " + (abi_ret_u8() as Int64).toString() + " " + (abi_ret_i16() as Int64).toString() + " " + (abi_ret_u16() as Int64).toString() + " " + (abi_ret_i32() as Int64).toString() + " " + (abi_ret_u32() as Int64).toString() + " " + abi_ret_bool().toString() + " " + (abi_ret_char() as Int64).toString())
+        const big: UInt64 = 18446744073709551615
+        const f: Float32 = 1.25
+        const a: Int8 = -3
+        const w: UInt16 = 40000
+        const d: Float32 = 0.25
+        println("wide: " + abi_i64_min(-9223372036854775807 - 1).toString() + " " + abi_u64_max().toString() + " " + abi_u64_half(big).toString() + " " + abi_f32_scale(f, 4).toString() + " " + abi_mixed(a, 0.5, w, d, 7, true).toString())
+    }
+
+    fnc strings() -> Nothing
+    {
+        println("borrowed: " + abi_utf8_bytes("grüße").toString() + " " + abi_utf8_bytes("").toString())
+        println("adopted: " + abi_static_text() + " | " + abi_copy("ünïcödé"))
+        abi_retain("kept by C " + 42.toString())
+        // Drop every Tinox reference, churn the heap and collect: the retained copy must survive.
+        var churn: List<String> = []
+        var i: Int64 = 0
+        while (i < 200000)
+        {
+            churn.push("garbage " + i.toString())
+            if (churn.len() > 1000) { churn = [] }
+            i = i + 1
+        }
+        gcCollect()
+        println("retained: " + abi_retained())
+        println("concat: " + abi_concat_length("ab", "çd").toString())
+    }
+
+    fnc threads() -> Nothing
+    {
+        println("attach known: " + abi_attach_known().toString())
+        // Foreign thread allocating while this thread also allocates, so collections overlap.
+        const links: Int64 = 20000
+        const result = abi_foreign_thread(links, 20)
+        const expectedSum = links * (links - 1) / 2
+        println("foreign thread: attach=" + (result / 1000000000000).toString() + " chain ok=" + (result % 1000000000000 == expectedSum).toString())
+    }
+
+    fnc main() -> Int32
+    {
+        println("abi: header=" + abi_header_version().toString() + " runtime=" + abi_runtime_version().toString())
+        Main::widen()
+        Main::strings()
+        Main::threads()
+        return 0
+    }
+}
