@@ -3270,8 +3270,22 @@ const CORE_MODULES: &[&str] = &[
 /// Locates runtime.c. Order: `TINOX_RUNTIME_PATH` (the file, or a directory
 /// containing it; an invalid value is a hard error, never ignored), the
 /// relocatable layout next to the compiler (`<bin>/../share/tinox/runtime.c`),
+/// the release-archive layout (`<bin>/runtime.c`, scripts/package-release.sh),
 /// the dev-checkout path baked in at compile time, then the fixed system path.
+/// A compiler always prefers a runtime shipped with it over one found elsewhere
+/// (Bug 545: an extracted archive silently used the build machine's checkout or
+/// an older /usr/share/tinox/runtime.c). TINOX_CACHE_TRACE=1 reports the choice.
 fn runtime_c_path_result() -> Result<PathBuf, String> {
+    let found = runtime_c_path_search();
+    if let Ok(path) = &found {
+        if std::env::var_os("TINOX_CACHE_TRACE").is_some_and(|v| v == "1") {
+            eprintln!("[runtime-cache] runtime source {}", path.display());
+        }
+    }
+    found
+}
+
+fn runtime_c_path_search() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("TINOX_RUNTIME_PATH").filter(|v| !v.is_empty()) {
         let given = PathBuf::from(&raw);
         let file = if given.is_dir() { given.join("runtime.c") } else { given.clone() };
@@ -3287,6 +3301,12 @@ fn runtime_c_path_result() -> Result<PathBuf, String> {
             return Ok(relocatable);
         }
     }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        let archive = dir.join("runtime.c");
+        if archive.is_file() && dir.join("runtime.h").is_file() {
+            return Ok(archive);
+        }
+    }
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtime/runtime.c");
     if dev.is_file() {
         return Ok(dev);
@@ -3295,7 +3315,7 @@ fn runtime_c_path_result() -> Result<PathBuf, String> {
     if system.is_file() {
         return Ok(system);
     }
-    Err("Cannot find runtime.c (set TINOX_RUNTIME_PATH, or install it at <prefix>/share/tinox/runtime.c next to the compiler, or /usr/share/tinox/runtime.c)".to_string())
+    Err("Cannot find runtime.c (set TINOX_RUNTIME_PATH, or install it at <prefix>/share/tinox/runtime.c or next to the compiler, or /usr/share/tinox/runtime.c)".to_string())
 }
 
 fn runtime_c_path() -> Option<PathBuf> {

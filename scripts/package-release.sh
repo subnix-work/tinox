@@ -36,5 +36,9 @@ class Main
     }
 }
 EOF
-(cd "$check/app" && TINOX_PATH="$check/tinox-$version/core" "$check/tinox-$version/tinox" run Main.tnx | grep -qx ok)
+(cd "$check/app" && TINOX_CACHE_TRACE=1 TINOX_PATH="$check/tinox-$version/core" "$check/tinox-$version/tinox" run Main.tnx \
+    >"$check/out" 2>"$check/err")
+grep -qx ok "$check/out"
+# Bug 545: the archive must use the runtime it ships, not a checkout or a system install.
+grep -qF "runtime source $check/tinox-$version/runtime.c" "$check/err" || { cat "$check/err" >&2; exit 1; }
 echo "$tarball"

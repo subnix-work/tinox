@@ -1,0 +1,44 @@
+// #804: initialization, allocation, task threads and shutdown through the runtime memory
+// boundary. The output must be identical for every collector configuration.
+import tinox.core.debug
+
+class Main
+{
+    fnc work(id: Int64) -> String
+    {
+        var parts: List<String> = []
+        var i = 0
+        while (i < 2000)
+        {
+            parts.push("v" + (i * id).toString())
+            i = i + 1
+        }
+        Debug::gcCollect()
+        return parts[1999] + "/" + parts.len().toString()
+    }
+
+    fnc main() -> Int32
+    {
+        var tasks: List<Task<String>> = []
+        var id = 1
+        while (id <= 8)
+        {
+            tasks.push(spawn Main::work(id))
+            id = id + 1
+        }
+        var total = ""
+        for t in tasks
+        {
+            total = total + (await t) + " "
+        }
+        println(total)
+        scope
+        {
+            const inner = spawn Main::work(3)
+            println("scoped " + (await inner))
+        }
+        Debug::gcCollect()
+        println("done")
+        return 0
+    }
+}
