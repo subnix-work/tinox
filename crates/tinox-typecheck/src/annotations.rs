@@ -2388,6 +2388,45 @@ fn field_type_to_cli_str(ty: &Type) -> String {
     cli_field_type(ty).unwrap_or("Unsupported").to_string()
 }
 
+/// `@Amqp10Consumer`/`@Amqp091Consumer` classes (#792, Bug 557): the generated receive loop calls
+/// the one `@OnMessage` method as `void {Class}_{method}(i64* self, i64* message)`, so it must be
+/// an instance method taking exactly the protocol's message class and returning `Nothing`.
+/// Anything else used to compile and receive a pointer it misread (a `String` parameter printed
+/// the message object's bytes), and a consumer without a handler acknowledged every message
+/// without processing it.
+fn validate_amqp_consumer(c: &tinox_parser::Class, errors: &mut Vec<Error>) {
+    let Some((consumer, message)) = c.annotations.iter().find_map(|a| match a.name.as_str() {
+        "Amqp10Consumer" => Some((a, "Amqp10Message")),
+        "Amqp091Consumer" => Some((a, "AmqpMessage091")),
+        _ => None,
+    }) else {
+        return;
+    };
+    let handlers: Vec<_> = c.methods.iter().filter(|m| m.annotations.iter().any(|a| a.name == "OnMessage")).collect();
+    match handlers.as_slice() {
+        [] => errors.push(Error::new(
+            consumer.span,
+            format!("@{} class '{}' needs exactly one @OnMessage method `fn(msg: {message}) -> Nothing`", consumer.name, c.name),
+        )),
+        [m] => {
+            let shape_ok = !m.static_
+                && m.type_params.is_empty()
+                && matches!(m.ret_type, Type::Nothing)
+                && matches!(m.params.as_slice(), [p] if matches!(&p.param_type, Type::Named(n) if n == message));
+            if !shape_ok {
+                errors.push(Error::new(
+                    m.span,
+                    format!("@OnMessage method '{}.{}' of an @{} must be `fn {}(msg: {message}) -> Nothing`", c.name, m.name, consumer.name, m.name),
+                ));
+            }
+        }
+        [_, second, ..] => errors.push(Error::new(
+            second.span,
+            format!("@{} class '{}' has more than one @OnMessage method", consumer.name, c.name),
+        )),
+    }
+}
+
 /// `@Command` classes (#793): supported `@Option`/`@Argument` field types and the `run()` entry.
 fn validate_cli_command(c: &tinox_parser::Class, errors: &mut Vec<Error>) {
     let Some(command) = c.annotations.iter().find(|a| a.name == "Command") else {
@@ -2836,6 +2875,7 @@ fn validate_decl(processor: &AnnotationProcessor, decl: &tinox_parser::Decl, jso
         DeclKind::Class(c) => {
             errors.extend(processor.validate(&c.annotations, AnnotationTarget::Class));
             validate_cli_command(c, errors);
+            validate_amqp_consumer(c, errors);
             if let Some(service) = c.annotations.iter().find(|a| a.name == "Service") {
                 if c.name != "Main" || !c.type_params.is_empty() || c.extends.is_some() {
                     errors.push(Error::new(
@@ -4793,14 +4833,35 @@ class Svc {
 
     #[test]
     fn test_validate_message_failure_policy() {
-        let ok = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(3, 100, \"q.dlq\")\nfn m(msg: Any) -> Nothing {} }");
+        let ok = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(3, 100, \"q.dlq\")\nfn m(msg: AmqpMessage091) -> Nothing {} }");
         assert!(ok.is_empty(), "{ok:?}");
         let elsewhere = valid("class C { @MessageFailure(3, 100)\nfn m() -> Nothing {} }");
         assert!(elsewhere.iter().any(|e| e.message.contains("belongs on the @OnMessage")), "{elsewhere:?}");
-        let bounds = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(0, 100)\nfn m(msg: Any) -> Nothing {} }");
+        let bounds = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(0, 100)\nfn m(msg: AmqpMessage091) -> Nothing {} }");
         assert!(bounds.iter().any(|e| e.message.contains("maxAttempts")), "{bounds:?}");
-        let backoff = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(2, 70000)\nfn m(msg: Any) -> Nothing {} }");
+        let backoff = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(2, 70000)\nfn m(msg: AmqpMessage091) -> Nothing {} }");
         assert!(backoff.iter().any(|e| e.message.contains("backoffMs")), "{backoff:?}");
+    }
+
+    #[test]
+    fn test_validate_amqp_consumer_callback() {
+        let ok10 = valid("@Amqp10Consumer(\"h\", 5672, \"u\", \"p\", \"/q\")\nclass C { @OnMessage\nfn m(msg: Amqp10Message) -> Nothing {} }");
+        assert!(ok10.is_empty(), "{ok10:?}");
+        for (header, wrong) in [
+            ("@Amqp10Consumer(\"h\", 5672, \"u\", \"p\", \"/q\")", "fn m(msg: String) -> Nothing {}"),
+            ("@Amqp10Consumer(\"h\", 5672, \"u\", \"p\", \"/q\")", "fn m(msg: AmqpMessage091) -> Nothing {}"),
+            ("@Amqp10Consumer(\"h\", 5672, \"u\", \"p\", \"/q\")", "fn m(msg: Amqp10Message) -> Int64 { return 0 }"),
+            ("@Amqp10Consumer(\"h\", 5672, \"u\", \"p\", \"/q\")", "fn m(msg: Amqp10Message, n: Int64) -> Nothing {}"),
+            ("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")", "fnc m(msg: AmqpMessage091) -> Nothing {}"),
+            ("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")", "fn m() -> Nothing {}"),
+        ] {
+            let errors = valid(&format!("{header}\nclass C {{ @OnMessage\n{wrong} }}"));
+            assert!(errors.iter().any(|e| e.message.contains("@OnMessage method 'C.m'")), "{wrong}: {errors:?}");
+        }
+        let missing = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { fn m(msg: AmqpMessage091) -> Nothing {} }");
+        assert!(missing.iter().any(|e| e.message.contains("needs exactly one @OnMessage")), "{missing:?}");
+        let twice = valid("@Amqp10Consumer(\"h\", 5672, \"u\", \"p\", \"/q\")\nclass C { @OnMessage\nfn a(msg: Amqp10Message) -> Nothing {}\n@OnMessage\nfn b(msg: Amqp10Message) -> Nothing {} }");
+        assert!(twice.iter().any(|e| e.message.contains("more than one @OnMessage")), "{twice:?}");
     }
 
     #[test]
