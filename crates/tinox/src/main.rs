@@ -142,6 +142,7 @@ fn print_help() {
     println!("  tinox build --force        Rebuild even when the executable is up to date");
     println!("  tinox run --force          Rebuild before running");
     println!("  tinox build [file]         Compile to an executable (uses tinox.toml if no file)");
+    println!("  tinox build --qualify      Release qualification: verified IR, no fallbacks, toolchain record");
     println!("  tinox docker               Build a minimal Docker image (needs [docker] in tinox.toml)");
     println!("  tinox docker --tag n:t     Build the image under an explicit name:tag");
     println!("  tinox docker --source-build  Compile inside the pinned builder image (multi-stage, no host libc dependency)");
@@ -412,6 +413,14 @@ fn build(args: &[String]) {
     let debug   = args.iter().any(|a| a == "--debug");
     apply_checked_flag(args);
     let opt = if release { OptLevel::Release } else if debug { OptLevel::Debug } else { OptLevel::Release };
+    if args.iter().any(|a| a == "--qualify") {
+        QUALIFY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if qualifying() && opt == OptLevel::Debug {
+        diagnostics::finish(args, Err(Failure::new("driver", None, None,
+            "a qualification build is a release build; drop --debug")));
+        std::process::exit(1);
+    }
 
     let input_file = match resolve_entry_file(args) {
         Some(f) => f,
@@ -434,8 +443,39 @@ fn build(args: &[String]) {
             })
     });
 
+    let record_path = format!("{output_name}.toolchain.json");
+    if qualifying() {
+        // Whatever this build does, an executable from an earlier build must not be mistaken
+        // for its output.
+        for stale in [output_name.as_str(), record_path.as_str()] {
+            match fs::remove_file(stale) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    diagnostics::finish(args, Err(Failure::new("driver", Some(stale), None,
+                        format!("cannot remove the previous output {stale}: {e}"))));
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
     match compile_file_with_summary(&input_file, &output_name, opt) {
         Ok((_, summary)) => {
+            if qualifying() {
+                let Some(record) = TOOLCHAIN_RECORD.with(|r| r.borrow_mut().take()) else {
+                    let _ = fs::remove_file(&output_name);
+                    diagnostics::finish(args, Err(Failure::new("driver", None, None,
+                        "qualification build produced no toolchain record")));
+                    std::process::exit(1);
+                };
+                let text = serde_json::to_string_pretty(&record).unwrap_or_default() + "\n";
+                if let Err(e) = fs::write(&record_path, text) {
+                    let _ = fs::remove_file(&output_name);
+                    diagnostics::finish(args, Err(Failure::new("driver", Some(&record_path), None,
+                        format!("cannot write the toolchain record {record_path}: {e}"))));
+                }
+                eprintln!("Toolchain record: {record_path}");
+            }
             // A release build of a project documents its production configuration next to the
             // binary, redacted (#815, docs/production-profile.md).
             if let (OptLevel::Release, Some(summary)) = (opt, summary) {
@@ -5276,7 +5316,9 @@ fn compile_file_with_summary(input_path: &str, output_name: &str, opt: OptLevel)
         let _stage = tinox_common::frontend::Stage::new("build-fingerprint");
         fingerprint()
     } else { None };
-    let force = env::args().any(|arg| arg == "--force");
+    // A qualification build verifies everything itself; a cached executable may come from a
+    // development build that skipped the verifier.
+    let force = env::args().any(|arg| arg == "--force") || qualifying();
     if let Some(executable) = build.reuse(key.as_deref(), force) { return Ok((executable, summary)); }
     build_cache::trace("miss: compiling application backend");
     let ir_path = build.ir_path();
@@ -5299,29 +5341,144 @@ fn compile_file_with_summary(input_path: &str, output_name: &str, opt: OptLevel)
     Ok((build.publish(key.as_deref(), &inputs, linked)?, summary))
 }
 
-/// IR verifier gate: run the LLVM verifier on the generated .ll so invalid IR
-/// fails immediately with a real diagnostic (instead of a bare "opt failed"/
-/// "llc failed" later — or a silent miscompile in Debug mode, where opt is
-/// skipped entirely). Invalid IR is always a codegen bug, never a user error.
-fn verify_ir(ir_path: &str) -> Result<(), Failure> {
-    let out = Command::new("opt")
-        .args(["-passes=verify", "-disable-output", ir_path])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => {
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            let excerpt: Vec<&str> = stderr.lines().take(20).collect();
-            Err(Failure::new("internal", None, None, format!(
-                "internal compiler error: generated invalid LLVM IR ({})\n{}\n\
-                 This is a Tinox codegen bug — please report it with the source file.",
-                ir_path,
-                excerpt.join("\n")
-            )).with_code("TINOX-LLVM-VERIFIER"))
+/// Release qualification (#796, docs/llvm-toolchain.md): `tinox build --qualify` or
+/// `TINOX_QUALIFY=1`. A missing, non-executable or failing verifier or optimizer is then an
+/// error instead of the development fallback, the build cache is bypassed, the old output is
+/// removed first, and a passing build records its toolchain next to the executable.
+static QUALIFY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn qualifying() -> bool {
+    QUALIFY.load(std::sync::atomic::Ordering::Relaxed)
+        || env::var("TINOX_QUALIFY").is_ok_and(|v| v == "1")
+}
+
+thread_local! {
+    /// Tools, versions, target and flags of the last qualification build on this thread.
+    static TOOLCHAIN_RECORD: std::cell::RefCell<Option<serde_json::Value>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Why an LLVM tool could not be used, as opposed to it rejecting the IR.
+#[derive(Debug, PartialEq)]
+enum ToolProblem {
+    Missing,
+    NotExecutable(String),
+    Failed(String),
+}
+
+impl ToolProblem {
+    fn code(&self) -> &'static str {
+        match self {
+            ToolProblem::Missing => "TINOX-LLVM-TOOL-MISSING",
+            ToolProblem::NotExecutable(_) => "TINOX-LLVM-TOOL-NOT-EXECUTABLE",
+            ToolProblem::Failed(_) => "TINOX-LLVM-TOOL-FAILED",
         }
-        // opt not installed — skip the gate, the normal pipeline will complain.
-        Err(_) => Ok(()),
     }
+    fn describe(&self, tool: &str) -> String {
+        match self {
+            ToolProblem::Missing => format!("`{tool}` was not found on PATH"),
+            ToolProblem::NotExecutable(e) => format!("`{tool}` cannot be executed: {e}"),
+            ToolProblem::Failed(e) => format!("`{tool}` failed: {e}"),
+        }
+    }
+    fn from_spawn(e: &std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => ToolProblem::Missing,
+            _ => ToolProblem::NotExecutable(e.to_string()),
+        }
+    }
+}
+
+fn exit_description(status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    let how = match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit status {code}"),
+        (None, Some(signal)) => format!("killed by signal {signal}"),
+        _ => "unknown termination".to_string(),
+    };
+    let stderr = String::from_utf8_lossy(stderr);
+    let excerpt: Vec<&str> = stderr.lines().take(20).collect();
+    if excerpt.is_empty() { how } else { format!("{how}\n{}", excerpt.join("\n")) }
+}
+
+/// `tool --version`: the line naming the version, or why the tool is unusable.
+fn probe_tool(tool: &str) -> Result<String, ToolProblem> {
+    let out = Command::new(tool).arg("--version").output().map_err(|e| ToolProblem::from_spawn(&e))?;
+    if !out.status.success() {
+        return Err(ToolProblem::Failed(exit_description(out.status, &out.stderr)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains("version")).or_else(|| text.lines().find(|l| !l.trim().is_empty()));
+    Ok(line.unwrap_or("").trim().to_string())
+}
+
+/// Where PATH resolves `tool`, with symlinks followed (`cc` is usually an alias).
+fn tool_path(tool: &str) -> Option<String> {
+    env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(tool))
+        .find(|p| p.is_file())
+        .map(|p| p.canonicalize().unwrap_or(p).to_string_lossy().into_owned())
+}
+
+/// The development fallback is never silent: say once per process what was skipped.
+fn warn_toolchain_fallback(message: &str) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if !warned.iter().any(|m| m == message) {
+        eprintln!("warning: {message} (development fallback; `--qualify` makes this an error, see docs/llvm-toolchain.md)");
+        warned.push(message.to_string());
+    }
+}
+
+fn toolchain_failure(tool: &str, problem: &ToolProblem, what: &str) -> Failure {
+    Failure::new("toolchain", None, None, format!("{what}: {}", problem.describe(tool))).with_code(problem.code())
+}
+
+/// Did `opt -passes=verify` reject the module (as opposed to failing to run)? The verifier
+/// reports a broken module, the IR parser `<file>:<line>:<col>: error:`. Anything else (a signal,
+/// an unknown option or pass, an unreadable input) is a failed invocation.
+fn rejected_ir(ir_path: &str, code: Option<i32>, stderr: &str) -> bool {
+    let name = Path::new(ir_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    code == Some(1) && (stderr.contains("input module is broken!") || stderr.lines().any(|line| {
+        line.find(&format!("{name}:")).is_some_and(|at| {
+            let rest = &line[at + name.len() + 1..];
+            let mut parts = rest.splitn(3, ':');
+            matches!((parts.next(), parts.next(), parts.next()),
+                (Some(l), Some(c), Some(tail)) if l.parse::<u32>().is_ok() && c.parse::<u32>().is_ok() && tail.trim_start().starts_with("error:"))
+        })
+    }))
+}
+
+/// IR verifier gate: run the LLVM verifier on the generated .ll so invalid IR fails immediately
+/// with a real diagnostic (instead of a bare "llc failed" later, or a silent miscompile in Debug
+/// mode, where opt is skipped entirely). Invalid IR is always a codegen bug, never a user error.
+/// A verifier that is missing or cannot run is a development fallback (warning) unless the
+/// build qualifies a release (#796); a verifier that runs but fails is always an error.
+fn verify_ir(ir_path: &str) -> Result<(), Failure> {
+    let out = match Command::new("opt").args(["-passes=verify", "-disable-output", ir_path]).output() {
+        Ok(out) => out,
+        Err(e) => {
+            let problem = ToolProblem::from_spawn(&e);
+            if qualifying() {
+                return Err(toolchain_failure("opt", &problem, "cannot verify the generated LLVM IR"));
+            }
+            warn_toolchain_fallback(&format!("generated LLVM IR is not verified: {}", problem.describe("opt")));
+            return Ok(());
+        }
+    };
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if rejected_ir(ir_path, out.status.code(), &stderr) {
+        let excerpt: Vec<&str> = stderr.lines().take(20).collect();
+        return Err(Failure::new("internal", None, None, format!(
+            "internal compiler error: generated invalid LLVM IR ({})\n{}\n\
+             This is a Tinox codegen bug — please report it with the source file.",
+            ir_path,
+            excerpt.join("\n")
+        )).with_code("TINOX-LLVM-VERIFIER"));
+    }
+    let problem = ToolProblem::Failed(exit_description(out.status, &out.stderr));
+    Err(toolchain_failure("opt", &problem, "the LLVM verifier did not run to completion"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5508,15 +5665,22 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
             OptLevel::Debug   => ("-O0", "-O0"),
         };
 
-        // In Release mode, try opt for mid-level optimizations before llc.
-        // In Debug mode skip opt entirely for faster compile times.
-        let opt_available = opt == OptLevel::Release && Command::new("opt")
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        // In Release mode, run opt for mid-level optimizations before llc. In Debug mode skip opt
+        // entirely for faster compile times. A release build without a usable opt is a warned
+        // development fallback, and an error when qualifying a release (#796).
+        let opt_version = match opt {
+            OptLevel::Debug => None,
+            OptLevel::Release => match probe_tool("opt") {
+                Ok(version) => Some(version),
+                Err(problem) if qualifying() =>
+                    return Err(toolchain_failure("opt", &problem, "cannot run the release optimizer")),
+                Err(problem) => {
+                    warn_toolchain_fallback(&format!("release build without `opt -O3`: {}", problem.describe("opt")));
+                    None
+                }
+            },
+        };
+        let opt_available = opt_version.is_some();
 
         let llc_input: String;
         let bc_path_opt: Option<String>;
@@ -5609,6 +5773,38 @@ fn compile_ll_to_exe_configured(ir_path: &str, output_name: &str, opt: OptLevel,
 
         let _ = fs::remove_file(&obj_path);
         let _ = fs::remove_file(&runtime_obj);
+
+        if qualifying() {
+            let version = |tool: &str| probe_tool(tool).map_err(|problem| toolchain_failure(tool, &problem, "cannot record the toolchain"));
+            let host = Command::new("cc").arg("-dumpmachine").output().ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+            let record = serde_json::json!({
+                "schema_version": 1,
+                "ir_verified": true,
+                "optimization": format!("{opt:?}"),
+                "target_triple": options.target.triple(),
+                "cc_target": host,
+                "tools": {
+                    "opt": opt_version,
+                    "llc": version("llc")?,
+                    "cc": version("cc")?,
+                },
+                "paths": {
+                    "opt": tool_path("opt"),
+                    "llc": tool_path("llc"),
+                    "cc": tool_path("cc"),
+                },
+                "flags": {
+                    "verify": ["-passes=verify", "-disable-output"],
+                    "opt": if opt_available { vec![opt_flag] } else { Vec::new() },
+                    "llc": [llc_opt_flag, format!("-march={}", options.target.llc_arch()).as_str(), "-filetype=obj"],
+                    "runtime_cc": &options.flags,
+                    "link": &options.link_flags,
+                },
+            });
+            TOOLCHAIN_RECORD.with(|r| *r.borrow_mut() = Some(record));
+        }
 
         Ok(())
     })();
@@ -6245,5 +6441,47 @@ mod analysis_config_tests {
         assert!(parse_analysis_config("[analysis]\nmax_params = 0\n").is_err());
         assert!(parse_analysis_config("[analysis]\nmax_params = many\n").is_err());
         assert!(parse_analysis_config("[analysis]\nbogus = 1\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod llvm_qualification_tests {
+    use super::*;
+
+    // Messages captured from opt 23 (#796).
+    #[test]
+    fn verifier_and_parser_rejections_are_invalid_ir() {
+        let broken = "Instruction does not dominate all uses!\n  %z = add i32 %y, 1\nopt: /tmp/b/app.ll: error: input module is broken!\n";
+        assert!(rejected_ir("/tmp/b/app.ll", Some(1), broken));
+        let parse = "opt: /tmp/b/app.ll:2:7: error: value doesn't match function result type 'i32'\n  ret i64 0\n";
+        assert!(rejected_ir("/tmp/b/app.ll", Some(1), parse));
+    }
+
+    #[test]
+    fn failed_invocations_are_not_invalid_ir() {
+        let ir = "/tmp/b/app.ll";
+        for stderr in [
+            "opt: /tmp/b/app.ll: error: Could not open input file: No such file or directory\n",
+            "opt: Unknown command line argument '--bogus-flag'.  Try: 'opt --help'\n",
+            "opt: unknown pass name 'nonexistent'\n",
+            // A parse error in another file is not this module's IR.
+            "opt: /tmp/b/other.ll:2:7: error: expected type\n",
+            "",
+        ] {
+            assert!(!rejected_ir(ir, Some(1), stderr), "{stderr}");
+        }
+        // Killed by a signal: no exit code.
+        assert!(!rejected_ir(ir, None, "opt: /tmp/b/app.ll: error: input module is broken!"));
+        assert!(!rejected_ir(ir, Some(2), "opt: /tmp/b/app.ll: error: input module is broken!"));
+    }
+
+    #[test]
+    fn tool_problems_have_distinct_codes() {
+        let missing = ToolProblem::from_spawn(&std::io::Error::from(std::io::ErrorKind::NotFound));
+        let denied = ToolProblem::from_spawn(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(missing, ToolProblem::Missing);
+        assert!(matches!(denied, ToolProblem::NotExecutable(_)));
+        let codes = [missing.code(), denied.code(), ToolProblem::Failed(String::new()).code()];
+        assert_eq!(codes.iter().collect::<HashSet<_>>().len(), 3);
     }
 }

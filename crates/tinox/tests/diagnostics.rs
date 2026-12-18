@@ -179,7 +179,8 @@ fn verifier_and_toolchain_failures_are_distinct_and_stdout_is_reserved() {
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
-    script("opt", "echo verifier-stdout; echo invalid-ir >&2; exit 1");
+    // A verifier rejection names the module (opt's own wording, #796).
+    script("opt", "for a; do last=$a; done; echo verifier-stdout; echo \"opt: $last: error: input module is broken!\" >&2; exit 1");
     let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
     let output = project
         .command("build")
@@ -189,6 +190,20 @@ fn verifier_and_toolchain_failures_are_distinct_and_stdout_is_reserved() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(parse(&output)["diagnostics"][0]["category"], "internal");
+    assert_eq!(parse(&output)["diagnostics"][0]["code"], "TINOX-LLVM-VERIFIER");
+    // A verifier that fails without judging the module is a toolchain failure, not invalid IR.
+    script("opt", "echo verifier-stdout; echo invalid-ir >&2; exit 1");
+    let output = project
+        .command("build")
+        .args(["--json", "--debug"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report = parse(&output);
+    assert_eq!(report["diagnostics"][0]["category"], "toolchain");
+    assert_eq!(report["diagnostics"][0]["code"], "TINOX-LLVM-TOOL-FAILED");
+    assert!(report["diagnostics"][0]["message"].as_str().unwrap().contains("invalid-ir"));
     script("opt", "exit 0");
     script("llc", "echo llc-stdout; echo failed-tool >&2; exit 1");
     let output = project
