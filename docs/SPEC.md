@@ -972,9 +972,14 @@ consumers. Multiple instances of the same kind (but not
 ### Dependency Injection / Component Scope
 
 `@ApplicationComponent`/`@Startup` mark a class as an application-scoped
-singleton (one shared instance, via a generated `_di_get()` getter);
-`@HttpRequestScoped` marks per-request instances (freshly allocated every
-call, never cached).
+singleton (one shared instance, via a generated `_di_get()` getter; `@Startup`
+ones are created eagerly); `@HttpRequestScoped` marks per-request instances (one
+instance per request context, shared by every injection within that request).
+`@Inject` fields are resolved by a checked component plan: providers are
+initialized before the components that inject them, independent components by
+class name, and `@OnStop` hooks run in exactly the reverse order. A cycle, a
+missing or ambiguous provider, and a singleton injecting a request-scoped
+component are compile errors (see `docs/framework-lowering-adapters.md`).
 
 ### Auto-Run Annotations / Auto-Run Programs
 

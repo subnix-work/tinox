@@ -165,6 +165,8 @@ pub struct BootstrapPlan {
     pub initializers: Vec<Initializer>,
     pub background_tasks: Vec<BackgroundTask>,
     pub components: Vec<Component>,
+    /// Component initialization order: every component after the providers it injects (#788).
+    pub component_order: Vec<String>,
     pub routes: Vec<Route>,
     pub configuration: Vec<ConfigurationBinding>,
     pub steps: Vec<Step>,
@@ -254,11 +256,7 @@ impl CodeGen {
         .unwrap();
     }
     pub(super) fn startup_component_names(&self) -> Vec<String> {
-        self.di_components
-            .iter()
-            .filter(|c| c.scope == DiScope::Startup)
-            .map(|c| c.class_name.clone())
-            .collect()
+        self.component_plan.startup()
     }
     /// Public facts only. The model never serializes arbitrary annotation
     /// arguments, DB URLs, passwords, usernames or resolved configuration data.
@@ -290,16 +288,14 @@ impl CodeGen {
         } else {
             vec![]
         };
-        let components = self.di_components.iter().map(|component| Component {
-            class: component.class_name.clone(), scope: scope(&component.scope).into(),
+        let components = self.component_plan.components.iter().map(|component| Component {
+            class: component.class.clone(), scope: scope(&component.scope).into(),
             initialization: match component.scope { DiScope::Startup if self.service_enabled() => "eager managed initialization before hooks and listeners", DiScope::Startup => "eager global constructor before main", DiScope::Application => "lazy on first provider call", DiScope::HttpRequest => "one instance per annotated REST request context" }.into(),
-            provider: format!("{}_di_{}", component.class_name, if component.scope == DiScope::HttpRequest { "create" } else { "get" }),
-            injections: component.inject_fields.iter().map(|field| {
-                let target = self.di_components.iter().find(|c| c.class_name == field.provider_class);
-                let singleton = target.is_some_and(|c| c.scope != DiScope::HttpRequest);
-                Injection { field: field.field_name.clone(), target: field.field_type.clone(), provider_class: field.provider_class.clone(), qualifier: field.qualifier.clone(), provider: format!("{}_di_{}", field.provider_class, if singleton { "get" } else { "create" }),
-                    target_scope: target.map(|c| scope(&c.scope)).unwrap_or("unregistered").into(),
-                    resolution: if target.is_some_and(|c| c.scope == DiScope::HttpRequest) { "resolved through the active request context; captive singleton lifetimes are rejected" } else { "resolved recursively during owner construction" }.into() }
+            provider: super::di_plan::provider_fn(&component.class, &component.scope),
+            injections: component.injections.iter().map(|injection| {
+                Injection { field: injection.field.clone(), target: injection.declared_type.clone(), provider_class: injection.provider.clone(), qualifier: injection.qualifier.clone(), provider: injection.provider_fn(),
+                    target_scope: scope(&injection.provider_scope).into(),
+                    resolution: if injection.provider_scope == DiScope::HttpRequest { "resolved through the active request context; captive singleton lifetimes are rejected" } else { "resolved recursively during owner construction" }.into() }
             }).collect(),
         }).collect();
         let routes = self
@@ -419,7 +415,7 @@ impl CodeGen {
         if mode != "command" && !self.cli_commands.is_empty() {
             notes.push("Command dispatch is suppressed because an earlier generated entry point already owns main.".into());
         }
-        BootstrapPlan { lifecycle: self.lifecycle_plan(), mode: mode.into(), entry_point, banner: self.banner_enabled && !background_tasks.is_empty(), initializers, background_tasks, components, routes,
+        BootstrapPlan { lifecycle: self.lifecycle_plan(), mode: mode.into(), entry_point, banner: self.banner_enabled && !background_tasks.is_empty(), initializers, background_tasks, components, component_order: self.component_plan.order.clone(), routes,
             configuration: self.config_fields.iter().map(|field| ConfigurationBinding { class: field.class_name.clone(), field: field.field_name.clone(), key: field.config_key.clone(), resolution: "runtime; unresolved".into(), value: None, application: "generated struct-literal construction path; not automatically read by DI/endpoint allocation".into() }).collect(),
             steps, notes }
     }
@@ -436,7 +432,7 @@ mod tests {
 
     #[test]
     fn explanation_matches_real_generated_spawns_joins_routes_and_injection_calls() {
-        let source = "class Main { fnc main() -> Int32 { return 0 } } class Api { fn hello() -> String { return \"hello\" } } class Events { fn message(conn: Int64, text: String) -> Nothing {} } class WsFrame { var opcode: Int64 } class Amqp10Message { var deliveryId: Int64\n var ok: Bool\n var errorMessage: String } class AmqpMessage091 { var deliveryTag: Int64\n var ok: Bool\n var errorMessage: String } class Consumer {} class Legacy {} class Request {} class Service { var request: Request }";
+        let source = "class Main { fnc main() -> Int32 { return 0 } } class Api { fn hello() -> String { return \"hello\" } } class Events { fn message(conn: Int64, text: String) -> Nothing {} } class WsFrame { var opcode: Int64 } class Amqp10Message { var deliveryId: Int64\n var ok: Bool\n var errorMessage: String } class AmqpMessage091 { var deliveryTag: Int64\n var ok: Bool\n var errorMessage: String } class Consumer {} class Legacy {} class Ctx {} class Request { var ctx: Ctx } class Service {}";
         let tokens = tinox_lexer::Lexer::new(source).tokenize().unwrap();
         let ast = Parser::new(tokens).parse().unwrap();
         let mut codegen = CodeGen::new();
@@ -458,16 +454,21 @@ mod tests {
             }],
             di_components: vec![
                 DiComponentInfo {
-                    class_name: "Service".into(),
-                    scope: DiScope::Startup,
+                    class_name: "Request".into(),
+                    scope: DiScope::HttpRequest,
                     inject_fields: vec![DiInjectField {
-                        field_name: "request".into(),
-                        field_type: "Request".into(), provider_class: "Request".into(), qualifier: None,
+                        field_name: "ctx".into(),
+                        field_type: "Ctx".into(), provider_class: "Ctx".into(), qualifier: None,
                     }],
                 },
                 DiComponentInfo {
-                    class_name: "Request".into(),
+                    class_name: "Ctx".into(),
                     scope: DiScope::HttpRequest,
+                    inject_fields: vec![],
+                },
+                DiComponentInfo {
+                    class_name: "Service".into(),
+                    scope: DiScope::Startup,
                     inject_fields: vec![],
                 },
             ],
@@ -542,11 +543,12 @@ mod tests {
         assert!(spawn < call && call < join);
         assert_eq!(plan.routes[0].handler, "Api::hello");
         assert!(ir.contains("@__route_Api_hello"));
-        assert!(ir.contains("call i64* @Request_di_create()"));
+        assert!(ir.contains("call i64* @Ctx_di_create()"));
         assert_eq!(
             plan.components[0].injections[0].provider,
-            "Request_di_create"
+            "Ctx_di_create"
         );
+        assert_eq!(plan.component_order, ["Ctx", "Request", "Service"]);
         assert!(ir.contains("call i64* @Service_di_get()"));
         assert_eq!(plan.initializers[0].components, ["Service"]);
         assert_eq!(plan.background_tasks[1].callbacks, ["message"]);

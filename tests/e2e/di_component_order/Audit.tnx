@@ -1,0 +1,9 @@
+@Startup
+class Audit
+{
+    @OnStart
+    fn start() -> Nothing { println("start Audit") }
+
+    @OnStop
+    fn stop() -> Nothing { println("stop Audit") }
+}

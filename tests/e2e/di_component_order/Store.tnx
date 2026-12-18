@@ -1,0 +1,15 @@
+import Clock
+
+@ApplicationComponent
+class Store
+{
+    @Inject var clock: Clock
+
+    fn tick() -> Int64 { return this.clock.tick() }
+
+    @OnStart
+    fn start() -> Nothing { println("start Store") }
+
+    @OnStop
+    fn stop() -> Nothing { println("stop Store") }
+}

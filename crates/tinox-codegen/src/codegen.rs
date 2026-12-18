@@ -16,6 +16,8 @@ mod cli_entry;
 mod orm_plan;
 #[path = "json_adapter.rs"]
 mod json_adapter;
+#[path = "di_plan.rs"]
+mod di_plan;
 pub use test_runner::{TestArg, TestEntry};
 use bootstrap::{BackgroundTask, Endpoint};
 use orm_plan::{try_extract_orm_chain, BindValue, FieldCodec, OrmChain, Step, Terminal};
@@ -716,6 +718,8 @@ pub struct CodeGen {
     defined_classes: HashSet<String>,
     service_options: Option<lifecycle::ServiceOptions>,
     lifecycle_hooks: Vec<lifecycle::Hook>,
+    /// Checked dependency-injection plan (#788): scopes, injections, initialization order.
+    component_plan: di_plan::ComponentPlan,
     synchronized_classes: HashSet<String>,
     monitored_classes: HashSet<String>,
     /// class_name -> field_name -> class_type_name (only for fields with Named/class types)
@@ -866,6 +870,7 @@ impl CodeGen {
             defined_classes: HashSet::new(),
             service_options: None,
             lifecycle_hooks: Vec::new(),
+            component_plan: di_plan::ComponentPlan::default(),
             synchronized_classes: HashSet::new(),
             monitored_classes: HashSet::new(),
             struct_field_class_types: HashMap::new(),
@@ -2432,6 +2437,12 @@ impl CodeGen {
             v
         }).collect();
 
+        self.component_plan = di_plan::plan_components(&self.di_components).map_err(|e| {
+            let span = all_classes.iter().find(|c| c.name == e.class).map(|c| c.span).unwrap_or_default();
+            let mut bag = ErrorBag::new();
+            bag.push(Error::new(span, e.message));
+            bag
+        })?;
         self.configure_lifecycle(&all_classes);
         self.compute_virtual_hierarchies(&all_classes, &class_ast_map);
 
@@ -2851,7 +2862,7 @@ impl CodeGen {
         self.emit_tinox_main_bootstrap();
 
         // Emit DI globals, getters, factories, and startup initializer
-        self.emit_di_code();
+        self.emit_di_code()?;
 
         // Emit CLI main (tinox_main) for @Command classes
         self.emit_cli_code();
@@ -5668,69 +5679,74 @@ tr_done_{idx}:"#).unwrap();
         self.di_components.iter().any(|c| matches!(c.scope, DiScope::HttpRequest))
     }
 
-    fn emit_di_code(&mut self) {
-        let components = self.di_components.clone();
-        if components.is_empty() {
-            return;
+    fn emit_di_code(&mut self) -> Result<(), ErrorBag> {
+        let plan = self.component_plan.clone();
+        if plan.components.is_empty() {
+            return Ok(());
         }
 
         // Global instance pointers for application/startup scoped components
-        for comp in &components {
+        for comp in &plan.components {
             if matches!(comp.scope, DiScope::Application | DiScope::Startup) {
                 writeln!(&mut self.lambda_ir,
-                    "@{}_di_instance = global i8* null", comp.class_name).unwrap();
+                    "@{}_di_instance = global i8* null", comp.class).unwrap();
             }
         }
         writeln!(&mut self.lambda_ir).unwrap();
 
         // Getter / factory for each component
-        for (component_id, comp) in components.iter().enumerate() {
-            let name = &comp.class_name;
-            let size = self.struct_layouts.get(name.as_str())
-                .map(|f| (f.len().max(1) * 8) as i64)
-                .unwrap_or(8);
-
+        for comp in &plan.components {
+            let name = &comp.class;
+            let layout = self.struct_layouts.get(name.as_str()).cloned().unwrap_or_default();
+            let size = (layout.len().max(1) * 8) as i64;
+            // The layout slot of every injected field; a field missing from the layout is a hard
+            // error instead of a store into slot 0 (the vtable).
+            let mut slots = Vec::with_capacity(comp.injections.len());
+            for injection in &comp.injections {
+                let Some(slot) = layout.iter().position(|f| f == &injection.field) else {
+                    let mut bag = ErrorBag::new();
+                    bag.push(Error::new(Span::default(), format!(
+                        "internal error: @Inject field '{}.{}' has no slot in the class layout", name, injection.field)));
+                    return Err(bag);
+                };
+                slots.push(slot);
+            }
+            let (define, inst) = match comp.scope {
+                DiScope::Application | DiScope::Startup => (format!("{name}_di_get"), "%new_inst"),
+                DiScope::HttpRequest => (format!("{name}_di_create"), "%inst"),
+            };
+            writeln!(&mut self.lambda_ir, "define i64* @{define}() {{").unwrap();
+            writeln!(&mut self.lambda_ir, "entry.tnx:").unwrap();
             match comp.scope {
                 DiScope::Application | DiScope::Startup => {
-                    writeln!(&mut self.lambda_ir, "define i64* @{name}_di_get() {{").unwrap();
-                    writeln!(&mut self.lambda_ir, "entry.tnx:").unwrap();
                     writeln!(&mut self.lambda_ir, "  call void @tinox_di_enter()").unwrap();
                     writeln!(&mut self.lambda_ir, "  %inst_raw = load i8*, i8** @{name}_di_instance").unwrap();
                     writeln!(&mut self.lambda_ir, "  %is_null = icmp eq i8* %inst_raw, null").unwrap();
                     writeln!(&mut self.lambda_ir, "  br i1 %is_null, label %create, label %done").unwrap();
                     writeln!(&mut self.lambda_ir, "create:").unwrap();
-                    writeln!(&mut self.lambda_ir, "  %raw = call i8* @tinox_alloc(i64 {size})").unwrap();
-                    writeln!(&mut self.lambda_ir, "  %new_inst = bitcast i8* %raw to i64*").unwrap();
-                    // Same fresh-zeroed-instance situation as the four
-                    // auto-run entry points: no struct literal ever names
-                    // these fields, so both declared defaults AND the
-                    // empty-string fallback have to be applied here too.
-                    // Before this, a DI singleton's `var s: String;` stayed
-                    // a null pointer (segfault on first read) and a declared
-                    // default was silently ignored -- @Inject fields were
-                    // the only ones ever initialised.
-                    self.emit_field_defaults(name, "%new_inst");
-                    if let Some(count) = self.vtable_sizes.get(name) {
-                        writeln!(&mut self.lambda_ir, "  %di_vtable = ptrtoint [{count} x i64]* @{name}_vtable to i64\n  store i64 %di_vtable, i64* %new_inst").unwrap();
-                    }
-
-                    for (fi, field) in comp.inject_fields.iter().enumerate() {
-                        let field_offset = self.struct_layouts.get(name.as_str())
-                            .and_then(|layout| layout.iter().position(|f| f == &field.field_name))
-                            .unwrap_or(0);
-                        let dep = &field.provider_class;
-                        let dep_is_app = components.iter().any(|c|
-                            c.class_name == *dep && matches!(c.scope, DiScope::Application | DiScope::Startup));
-                        if dep_is_app {
-                            writeln!(&mut self.lambda_ir, "  %dep_{fi} = call i64* @{dep}_di_get()").unwrap();
-                        } else {
-                            writeln!(&mut self.lambda_ir, "  %dep_{fi} = call i64* @{dep}_di_create()").unwrap();
-                        }
-                        writeln!(&mut self.lambda_ir, "  %dep_i64_{fi} = ptrtoint i64* %dep_{fi} to i64").unwrap();
-                        writeln!(&mut self.lambda_ir, "  %fptr_{fi} = getelementptr i64, i64* %new_inst, i64 {field_offset}").unwrap();
-                        writeln!(&mut self.lambda_ir, "  store i64 %dep_i64_{fi}, i64* %fptr_{fi}").unwrap();
-                    }
-
+                }
+                DiScope::HttpRequest => {
+                    let slot = comp.request_slot;
+                    writeln!(&mut self.lambda_ir, "  %cached = call i64* @tinox_request_get(i64 {slot})\n  %exists = icmp ne i64* %cached, null\n  br i1 %exists, label %cached_return, label %create\ncached_return:\n  ret i64* %cached\ncreate:").unwrap();
+                }
+            }
+            writeln!(&mut self.lambda_ir, "  %raw = call i8* @tinox_alloc(i64 {size})").unwrap();
+            writeln!(&mut self.lambda_ir, "  {inst} = bitcast i8* %raw to i64*").unwrap();
+            // A fresh zeroed instance: no struct literal names these fields, so declared
+            // defaults and the empty-string fallback are applied here (a `var s: String`
+            // used to stay a null pointer).
+            self.emit_field_defaults(name, inst);
+            if let Some(count) = self.vtable_sizes.get(name) {
+                writeln!(&mut self.lambda_ir, "  %di_vtable = ptrtoint [{count} x i64]* @{name}_vtable to i64\n  store i64 %di_vtable, i64* {inst}").unwrap();
+            }
+            for (fi, (injection, slot)) in comp.injections.iter().zip(&slots).enumerate() {
+                writeln!(&mut self.lambda_ir, "  %dep_{fi} = call i64* @{}()", injection.provider_fn()).unwrap();
+                writeln!(&mut self.lambda_ir, "  %dep_i64_{fi} = ptrtoint i64* %dep_{fi} to i64").unwrap();
+                writeln!(&mut self.lambda_ir, "  %fptr_{fi} = getelementptr i64, i64* {inst}, i64 {slot}").unwrap();
+                writeln!(&mut self.lambda_ir, "  store i64 %dep_i64_{fi}, i64* %fptr_{fi}").unwrap();
+            }
+            match comp.scope {
+                DiScope::Application | DiScope::Startup => {
                     writeln!(&mut self.lambda_ir, "  %new_raw = bitcast i64* %new_inst to i8*").unwrap();
                     writeln!(&mut self.lambda_ir, "  store i8* %new_raw, i8** @{name}_di_instance").unwrap();
                     writeln!(&mut self.lambda_ir, "  br label %done").unwrap();
@@ -5739,58 +5755,29 @@ tr_done_{idx}:"#).unwrap();
                     writeln!(&mut self.lambda_ir, "  %result = bitcast i8* %result_raw to i64*").unwrap();
                     writeln!(&mut self.lambda_ir, "  call void @tinox_di_exit()").unwrap();
                     writeln!(&mut self.lambda_ir, "  ret i64* %result").unwrap();
-                    writeln!(&mut self.lambda_ir, "}}").unwrap();
-                    writeln!(&mut self.lambda_ir).unwrap();
                 }
                 DiScope::HttpRequest => {
-                    writeln!(&mut self.lambda_ir, "define i64* @{name}_di_create() {{").unwrap();
-                    writeln!(&mut self.lambda_ir, "entry.tnx:").unwrap();
-                    writeln!(&mut self.lambda_ir, "  %cached = call i64* @tinox_request_get(i64 {component_id})\n  %exists = icmp ne i64* %cached, null\n  br i1 %exists, label %cached_return, label %create\ncached_return:\n  ret i64* %cached\ncreate:").unwrap();
-                    writeln!(&mut self.lambda_ir, "  %raw = call i8* @tinox_alloc(i64 {size})").unwrap();
-                    writeln!(&mut self.lambda_ir, "  %inst = bitcast i8* %raw to i64*").unwrap();
-                    // See the Application/Startup arm above -- same reason.
-                    self.emit_field_defaults(name, "%inst");
-                    if let Some(count) = self.vtable_sizes.get(name) {
-                        writeln!(&mut self.lambda_ir, "  %di_vtable = ptrtoint [{count} x i64]* @{name}_vtable to i64\n  store i64 %di_vtable, i64* %inst").unwrap();
-                    }
-
-                    for (fi, field) in comp.inject_fields.iter().enumerate() {
-                        let field_offset = self.struct_layouts.get(name.as_str())
-                            .and_then(|layout| layout.iter().position(|f| f == &field.field_name))
-                            .unwrap_or(0);
-                        let dep = &field.provider_class;
-                        let dep_is_app = components.iter().any(|c|
-                            c.class_name == *dep && matches!(c.scope, DiScope::Application | DiScope::Startup));
-                        if dep_is_app {
-                            writeln!(&mut self.lambda_ir, "  %dep_{fi} = call i64* @{dep}_di_get()").unwrap();
-                        } else {
-                            writeln!(&mut self.lambda_ir, "  %dep_{fi} = call i64* @{dep}_di_create()").unwrap();
-                        }
-                        writeln!(&mut self.lambda_ir, "  %dep_i64_{fi} = ptrtoint i64* %dep_{fi} to i64").unwrap();
-                        writeln!(&mut self.lambda_ir, "  %fptr_{fi} = getelementptr i64, i64* %inst, i64 {field_offset}").unwrap();
-                        writeln!(&mut self.lambda_ir, "  store i64 %dep_i64_{fi}, i64* %fptr_{fi}").unwrap();
-                    }
-
-                    writeln!(&mut self.lambda_ir, "  call void @tinox_request_put(i64 {component_id}, i64* %inst)").unwrap();
+                    writeln!(&mut self.lambda_ir, "  call void @tinox_request_put(i64 {}, i64* %inst)", comp.request_slot).unwrap();
                     writeln!(&mut self.lambda_ir, "  ret i64* %inst").unwrap();
-                    writeln!(&mut self.lambda_ir, "}}").unwrap();
-                    writeln!(&mut self.lambda_ir).unwrap();
                 }
             }
+            writeln!(&mut self.lambda_ir, "}}").unwrap();
+            writeln!(&mut self.lambda_ir).unwrap();
         }
 
-        // tinox_di_startup(): eagerly initialize all @Startup components
-        let has_startup = components.iter().any(|c| matches!(c.scope, DiScope::Startup));
-        if has_startup {
+        // tinox_di_startup(): eagerly initialize the @Startup components in plan order
+        let startup = plan.startup();
+        if !startup.is_empty() {
             writeln!(&mut self.lambda_ir, "define void @tinox_di_startup() {{").unwrap();
             writeln!(&mut self.lambda_ir, "entry.tnx:").unwrap();
-            for class_name in self.startup_component_names() {
+            for class_name in startup {
                 writeln!(&mut self.lambda_ir, "  call i64* @{class_name}_di_get()").unwrap();
             }
             writeln!(&mut self.lambda_ir, "  ret void").unwrap();
             writeln!(&mut self.lambda_ir, "}}").unwrap();
             writeln!(&mut self.lambda_ir).unwrap();
         }
+        Ok(())
     }
 
     fn escape_llvm_string(s: &str) -> String {

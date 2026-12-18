@@ -1,0 +1,24 @@
+// Component plan (#788): providers start before the components that inject them, independent
+// components by name, and OnStop runs in exactly the reverse order. One singleton instance is
+// shared by every injection path.
+// expect: start Clock
+// expect: start Store
+// expect: start App 1 2 3
+// expect: start Audit
+// expect: main
+// expect: stop Audit
+// expect: stop App
+// expect: stop Store
+// expect: stop Clock
+import App
+import Audit
+
+@Service(2000, 1000)
+class Main
+{
+    fnc main() -> Int32
+    {
+        println("main")
+        return 0
+    }
+}

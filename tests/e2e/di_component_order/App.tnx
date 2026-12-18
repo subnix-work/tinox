@@ -1,0 +1,19 @@
+import Clock
+import Store
+
+@Startup
+class App
+{
+    @Inject var store: Store
+    @Inject var clock: Clock
+
+    @OnStart
+    fn start() -> Nothing
+    {
+        // One Clock instance, reached directly and through Store.
+        println("start App " + this.clock.tick().toString() + " " + this.store.tick().toString() + " " + this.clock.tick().toString())
+    }
+
+    @OnStop
+    fn stop() -> Nothing { println("stop App") }
+}

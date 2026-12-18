@@ -85,7 +85,10 @@ Component scopes are `application_singleton`, `startup_singleton`, or
 application providers are lazy. Request providers share one concrete instance
 throughout each annotated REST dispatch, including repeated injections and
 diamond-shaped dependency graphs. Concurrent requests have separate caches.
-Dependencies resolve recursively before the owner is published. Missing component
+Dependencies resolve recursively before the owner is published.
+`component_order` lists every component in initialization order (#788): each
+after the providers it injects, independent components by class name. Eager
+startup and `@OnStart` follow it; `@OnStop` runs in reverse. Missing component
 providers and cyclic injection graphs fail through the common validation path in
 `check`, `build`, and `explain` (see #330).
 
