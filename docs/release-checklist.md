@@ -17,7 +17,7 @@ All of them must be recorded as `pass` **for the candidate commit**:
 |---|---|
 | `make_check` | `make check` green on the candidate |
 | `conformance` | full normative conformance suite (#770) |
-| `native_x86_64`, `native_arm64` | native Linux release lanes, no skipped mandatory test (#830) |
+| `native_x86_64`, `native_arm64` | native Linux release lanes, no skipped mandatory test (#830); release binaries built with `tinox build --qualify`, their `*.toolchain.json` records attached (#796, `docs/llvm-toolchain.md`) |
 | `artifacts_verified` | reproducible, verified artifacts (#813); `release_manifest.py verify --strict --registry` |
 | `docs_current` | reference docs and per-version package doc pages for every published package |
 | `service_acceptance` | reference services (#825, #826, #827) |

@@ -175,7 +175,8 @@ jobs:
           COVERAGE_LANE=arm64-services scripts/check-no-skips.sh --release -p tinox \
             --test db_raw_portable --test db_transactional_drivers --test postgres_raw_query \
             --test postgres_transactional --test executor --test task_scopes --test foreign_threads \
-            --test extern_ffi --test native_link --test c_abi --test gc_thread_stress --test body_size_limit_curl
+            --test extern_ffi --test native_link --test c_abi --test gc_thread_stress --test body_size_limit_curl \
+            --test llvm_qualification
       - name: Container image built and run on ARM64
         run: COVERAGE_LANE=arm64-images TINOX_DOCKER_E2E=1 scripts/check-no-skips.sh --release -p tinox --test docker_source_build
 
@@ -185,6 +186,14 @@ jobs:
         with:
           name: gc-thread-stress-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/qualification/gc-thread-stress/results.json
+          if-no-files-found: warn
+
+      - name: Keep the LLVM toolchain qualification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llvm-toolchain-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/qualification/llvm-toolchain/*.json
           if-no-files-found: warn
 
       - name: Save coverage for this attempt

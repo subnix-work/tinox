@@ -113,6 +113,9 @@ establish mechanically safe replacements.
 | `TINOX-LLVM-VERIFIER` | `internal` | Generated LLVM IR failed verification; compiler defect |
 | `TINOX-INTERNAL` | `internal` | Compiler-generated source/setup failure |
 | `TINOX-TOOLCHAIN` | `toolchain` | Native tool invocation, compilation, or linking failed |
+| `TINOX-LLVM-TOOL-MISSING` | `toolchain` | `opt` not on `PATH` in a qualification build ([llvm-toolchain.md](llvm-toolchain.md)) |
+| `TINOX-LLVM-TOOL-NOT-EXECUTABLE` | `toolchain` | `opt` cannot be executed in a qualification build |
+| `TINOX-LLVM-TOOL-FAILED` | `toolchain` | The verifier or optimizer ran but did not complete (signal, rejected arguments, unreadable input) |
 | `TINOX-IO` | `io` | Source file could not be read |
 | `TINOX-DRIVER` | `driver` | CLI, entry discovery, or build artifact management failure |
 

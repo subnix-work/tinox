@@ -42,3 +42,8 @@ The output stays in the caller's directory. Use `-o` or `--output` to choose a p
 properties and the build cache's `manifest.yaml` have their own formats and owners.
 They are outside the TOML document. Fixture generators, archive copies and tools
 that only check for a manifest's existence do not interpret its settings.
+
+## Toolchain checks
+
+The LLVM verifier, the development fallback without `opt` and release qualification builds
+(`tinox build --qualify`, toolchain record) are described in [llvm-toolchain.md](llvm-toolchain.md).
