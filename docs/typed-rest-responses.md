@@ -49,7 +49,7 @@ than changing their ABI fields directly.
 `tinox contract [file]` resolves imports and type-checks the application,
 then writes OpenAPI 3.1 YAML to stdout. It includes paths, bound parameters,
 request bodies, response alternatives, and schemas of annotated classes.
-Class schemas follow inheritance and exclude `@DoNotSerialize` fields.
+Class schemas follow inheritance, use the `@JsonField` wire names and exclude `@DoNotSerialize` fields (the same field contract as the serializer, #789).
 Existing serializer shapes without a reliable schema remain unconstrained
 instead of advertising an incompatible field representation.
 Typed success and error alternatives use status ranges because constructor

@@ -1,0 +1,8 @@
+import tinox.core.json
+
+@JsonSerializable
+class Inner
+{
+    var label: String
+    var score: Float64
+}

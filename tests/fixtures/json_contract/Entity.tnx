@@ -1,0 +1,9 @@
+import tinox.core.json
+
+@JsonSerializable
+class Entity
+{
+    var id: Int64
+    @DoNotSerialize
+    var secret: String
+}

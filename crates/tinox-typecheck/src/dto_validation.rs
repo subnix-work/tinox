@@ -236,7 +236,8 @@ pub fn document(classes: &BTreeMap<String, Class>) -> String {
         let fs: Vec<_> = fields(name, classes)
             .iter()
             .filter(|f| f.name != "log")
-            .map(|f| json!({"name":f.name,"schema":field_schema(f)}))
+            // The wire name (#789): the validator looks fields up in the request body.
+            .map(|f| json!({"name":crate::json_contract::wire_name(f),"schema":field_schema(f)}))
             .collect();
         definitions.insert(name.clone(), json!(fs));
     }

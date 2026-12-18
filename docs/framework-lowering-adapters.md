@@ -16,7 +16,8 @@ new type registry, runtime ABI, protocol behavior or scheduling policy.
 | DI and configuration | `emit_di_code` | Preserve scope ownership, construction order and lifecycle hooks. |
 | ORM | `orm_plan.rs` (#790) plans; `gen_orm_query`, `gen_orm_save_delete`, `gen_orm_raw`, `emit_entity_code` emit | Planning extracted; contract below and in `docs/orm-queries.md`. |
 | CLI | `cli_entry.rs` (#793) | Extracted; see the `@Command` rules in `docs/SPEC.md`. |
-| JSON and UI | JSON emitters, `emit_tinoxui_code` | Separate registration metadata from serialization and dispatch emission. |
+| JSON | `json_contract.rs` (typecheck) checks the field contract; `json_adapter.rs` (#789) emits | Extracted; contract below. |
+| UI | `emit_tinoxui_code` | Separate registration metadata from dispatch emission. |
 | Process bootstrap and service lifecycle | `bootstrap.rs`, `lifecycle.rs` | Existing shared boundaries; remain the authority for startup and shutdown. |
 
 These are follow-on boundaries, not migrations performed by this change. A
@@ -167,3 +168,33 @@ back. `DB::raw` has no plan: its SQL and its `List<String>` parameters are passe
 given. Unit tests in `orm_plan.rs` cover placeholder order, repeated placeholders, NULL against
 empty strings and LIKE escaping. `crates/tinox/tests/orm_binding_drivers.rs` runs the same program
 on SQLite, PostgreSQL and MySQL and reads the rows back with each database's own client.
+
+## JSON field contract (#789)
+
+`tinox_typecheck::json_contract::class_fields` describes every field of a `@JsonSerializable`
+class once:
+- source name and declaring class;
+- wire name (`@JsonField`, otherwise the source name);
+- nullability: not null, nullable reference (null pointer), or nullable integer (0 sentinel);
+- whether the field is written (`@DoNotSerialize` excludes it) and read (always).
+
+Fields are ordered ancestor first; a redeclared field replaces the inherited one. The checker
+rejects the following:
+- `@JsonField` outside `@JsonSerializable`;
+- a `@JsonField` argument that is not one non-empty string literal;
+- two fields with the same wire name, inherited ones included;
+- nullable float, `Bool` and `Char` fields, whose null would be written as a value (#772).
+
+Every consumer reads this same contract:
+- `json_adapter.rs`: the `_toJson` writer and the `_fromJson` reader. A nullable reference is
+  stored as null when its key is missing or `null`.
+- request validation;
+- the OpenAPI schemas of `tinox contract`;
+- the Dev UI examples.
+
+`crates/tinox/tests/json_contract_roundtrip.rs` checks the result with an independent reader
+(serde_json), in Debug and Release:
+- nested DTOs, lists, numeric `JsonValue` values (including integers beyond Int64);
+- nullable fields, a renamed field, an excluded field;
+- REST bodies, validation paths and the generated contract.
+

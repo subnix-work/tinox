@@ -1,0 +1,32 @@
+import tinox.core.json
+import Inner
+import Outer
+
+// JSON field contract (#789): every printed line is checked by an independent JSON reader.
+class Main
+{
+    fnc main() -> Int32
+    {
+        const a = Inner { label: "a \"q\" é", score: 0.1 }
+        const b = Inner { label: "b", score: -2.5 }
+        const meta = Json::parse("{\"big\":12345678901234567,\"neg\":-9007199254740993,\"f\":1.5e300,\"tiny\":5e-324,\"huge\":9223372036854775808,\"z\":null,\"arr\":[1,2.25,true]}")
+        const full = Outer { id: 7, secret: "s3", displayName: "Ada", inner: a, maybeInner: b, items: [a, b], tags: ["x", "y"], nums: [1, -2, 9007199254740993], meta: meta, extra: Json::parse("[0]"), note: "", count: 42 }
+        const text = full.toJson()
+        println(text)
+        const back: Outer = Json::deserialize<Outer>(text)
+        println(back.toJson())
+        println("secret-after-roundtrip=" + back.secret)
+
+        const empty = Outer { id: 0, secret: "", displayName: "", inner: a, maybeInner: null, items: [], tags: [], nums: [], meta: Json::parse("0"), extra: null, note: null, count: null }
+        println(empty.toJson())
+        const emptyBack: Outer = Json::deserialize<Outer>(empty.toJson())
+        println(emptyBack.toJson())
+        println("nulls=" + (emptyBack.note == null).toString() + "," + (emptyBack.extra == null).toString())
+
+        // Input under the wire name; the source name is not a key. An excluded field is still read.
+        const input: Outer = Json::deserialize<Outer>("{\"id\":1,\"display_name\":\"Bob\",\"displayName\":\"wrong\",\"inner\":{\"label\":\"i\",\"score\":2},\"items\":[],\"tags\":[],\"nums\":[],\"meta\":7,\"secret\":\"in\"}")
+        println(input.toJson())
+        println("secret-from-input=" + input.secret + " note-missing-null=" + (input.note == null).toString())
+        return 0
+    }
+}

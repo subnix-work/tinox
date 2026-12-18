@@ -1,0 +1,19 @@
+import tinox.core.json
+import Entity
+import Inner
+
+@JsonSerializable
+class Outer extends Entity
+{
+    @JsonField("display_name")
+    var displayName: String
+    var inner: Inner
+    var maybeInner: Inner?
+    var items: List<Inner>
+    var tags: List<String>
+    var nums: List<Int64>
+    var meta: JsonValue
+    var extra: JsonValue?
+    var note: String?
+    var count: Int64?
+}

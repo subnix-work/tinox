@@ -1528,6 +1528,7 @@ class Api {
     <span class="ann">@DoNotSerialize</span>         <span class="cmt">// Excluded from JSON</span>
     <span class="kw">var</span> internalToken: <span class="type">String</span>
 }</code></pre>
+    <p>Null in fields: <code>String?</code>, <code>JsonValue?</code>, nullable list and class fields are written as <code>null</code>, and a missing key or <code>null</code> reads back as <code>null</code> (not <code>""</code>). For <code>Int64?</code>, 0 stands for null. <code>Float64?</code>, <code>Float32?</code>, <code>Bool?</code> and <code>Char?</code> are a compile error in <code>@JsonSerializable</code> classes, because null has no representation of its own there (#772); use a non-nullable type or <code>JsonValue?</code> instead.</p>
 
     <h3>All Built-in Annotations</h3>
     <table>
@@ -1544,10 +1545,10 @@ class Api {
         <tr><td><code>@HttpContext</code></td><td>Parameter</td><td>Binds the request/response handle — type must be HttpContext; return type <code>HttpContext</code> switches on manual response mode</td></tr>
         <tr><td><code>@Auth("bearer")</code></td><td>Class / Method</td><td>Authentication required</td></tr>
         <tr><td><code>@JsonSerializable</code></td><td>Class</td><td>Generates toJson()/fromJson()</td></tr>
-        <tr><td><code>@JsonField("name")</code></td><td>Field</td><td>Alternative JSON key</td></tr>
+        <tr><td><code>@JsonField("name")</code></td><td>Field</td><td>JSON key in both directions (writing, reading, request validation, OpenAPI); only in <code>@JsonSerializable</code> classes, unique per class including inherited fields</td></tr>
         <tr><td><code>@Sensitive</code></td><td>Field</td><td>Completely masked in logs</td></tr>
         <tr><td><code>@Masked</code></td><td>Field</td><td>Partially masked in logs</td></tr>
-        <tr><td><code>@DoNotSerialize</code></td><td>Field</td><td>Exclude field from JSON</td></tr>
+        <tr><td><code>@DoNotSerialize</code></td><td>Field</td><td>Not written; still read from input (request body, <code>Json::deserialize</code>)</td></tr>
         <tr><td><code>@Log</code></td><td>Class</td><td>Automatically inject log field</td></tr>
         <tr><td><code>@Inject</code></td><td>Field</td><td>Provider-owned injection field; source reassignment is rejected</td></tr>
         <tr><td><code>@Provider("name")</code></td><td>Class</td><td>Names a concrete DI provider with an explicit scope</td></tr>
