@@ -2427,6 +2427,38 @@ fn validate_amqp_consumer(c: &tinox_parser::Class, errors: &mut Vec<Error>) {
     }
 }
 
+/// `@WebsocketEndpoint` classes (#791, Bug 558): the generated connection worker calls
+/// `@OnOpen`/`@OnClose` as `void {Class}_{m}(i64* self, i64 conn)` and `@OnMessage` as
+/// `void {Class}_{m}(i64* self, i64 conn, i8* text)`. Each callback is optional, but at most one
+/// of each kind, and it must be an instance method of exactly that shape. A mismatching handler
+/// used to compile and misread its arguments (`fn onMessage(msg: String)` received the
+/// connection handle as text).
+fn validate_ws_endpoint(c: &tinox_parser::Class, errors: &mut Vec<Error>) {
+    if !c.annotations.iter().any(|a| a.name == "WebsocketEndpoint") {
+        return;
+    }
+    let int64 = |t: &Type| matches!(t, Type::Int64);
+    for (kind, shape) in [("OnOpen", "(conn: Int64)"), ("OnMessage", "(conn: Int64, msg: String)"), ("OnClose", "(conn: Int64)")] {
+        let handlers: Vec<_> = c.methods.iter().filter(|m| m.annotations.iter().any(|a| a.name == kind)).collect();
+        if let [_, second, ..] = handlers.as_slice() {
+            errors.push(Error::new(second.span, format!("@WebsocketEndpoint class '{}' has more than one @{kind} method", c.name)));
+        }
+        for m in handlers {
+            let params_ok = match (kind, m.params.as_slice()) {
+                ("OnMessage", [conn, msg]) => int64(&conn.param_type) && matches!(msg.param_type, Type::String),
+                ("OnOpen" | "OnClose", [conn]) => int64(&conn.param_type),
+                _ => false,
+            };
+            if m.static_ || !m.type_params.is_empty() || !matches!(m.ret_type, Type::Nothing) || !params_ok {
+                errors.push(Error::new(
+                    m.span,
+                    format!("@{kind} method '{}.{}' of a @WebsocketEndpoint must be `fn {}{shape} -> Nothing`", c.name, m.name, m.name),
+                ));
+            }
+        }
+    }
+}
+
 /// `@Command` classes (#793): supported `@Option`/`@Argument` field types and the `run()` entry.
 fn validate_cli_command(c: &tinox_parser::Class, errors: &mut Vec<Error>) {
     let Some(command) = c.annotations.iter().find(|a| a.name == "Command") else {
@@ -2876,6 +2908,7 @@ fn validate_decl(processor: &AnnotationProcessor, decl: &tinox_parser::Decl, jso
             errors.extend(processor.validate(&c.annotations, AnnotationTarget::Class));
             validate_cli_command(c, errors);
             validate_amqp_consumer(c, errors);
+            validate_ws_endpoint(c, errors);
             if let Some(service) = c.annotations.iter().find(|a| a.name == "Service") {
                 if c.name != "Main" || !c.type_params.is_empty() || c.extends.is_some() {
                     errors.push(Error::new(
@@ -4841,6 +4874,28 @@ class Svc {
         assert!(bounds.iter().any(|e| e.message.contains("maxAttempts")), "{bounds:?}");
         let backoff = valid("@Amqp091Consumer(\"h\", 5672, \"/\", \"u\", \"p\", \"q\")\nclass C { @OnMessage\n@MessageFailure(2, 70000)\nfn m(msg: AmqpMessage091) -> Nothing {} }");
         assert!(backoff.iter().any(|e| e.message.contains("backoffMs")), "{backoff:?}");
+    }
+
+    #[test]
+    fn test_validate_ws_endpoint_callbacks() {
+        let header = "@WebsocketEndpoint(\"/ws\", 9001)\nclass E {";
+        let ok = valid(&format!("{header} @OnOpen\nfn o(conn: Int64) -> Nothing {{}}\n@OnMessage\nfn m(conn: Int64, msg: String) -> Nothing {{}}\n@OnClose\nfn c(conn: Int64) -> Nothing {{}} }}"));
+        assert!(ok.is_empty(), "{ok:?}");
+        let message_only = valid(&format!("{header} @OnMessage\nfn m(conn: Int64, msg: String) -> Nothing {{}} }}"));
+        assert!(message_only.is_empty(), "{message_only:?}");
+        for (kind, wrong) in [
+            ("OnMessage", "fn m(msg: String) -> Nothing {}"),
+            ("OnMessage", "fn m(conn: Int64, msg: Int64) -> Nothing {}"),
+            ("OnMessage", "fn m(conn: Int64, msg: String) -> String { return msg }"),
+            ("OnOpen", "fn m() -> Nothing {}"),
+            ("OnOpen", "fnc m(conn: Int64) -> Nothing {}"),
+            ("OnClose", "fn m(conn: Int32) -> Nothing {}"),
+        ] {
+            let errors = valid(&format!("{header} @{kind}\n{wrong} }}"));
+            assert!(errors.iter().any(|e| e.message.contains(&format!("@{kind} method 'E.m'"))), "{wrong}: {errors:?}");
+        }
+        let twice = valid(&format!("{header} @OnOpen\nfn a(conn: Int64) -> Nothing {{}}\n@OnOpen\nfn b(conn: Int64) -> Nothing {{}} }}"));
+        assert!(twice.iter().any(|e| e.message.contains("more than one @OnOpen")), "{twice:?}");
     }
 
     #[test]

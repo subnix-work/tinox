@@ -246,3 +246,120 @@ impl CodeGen {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tinox_lexer::Lexer;
+    use tinox_parser::Parser;
+
+    fn consumer() -> Amqp10ConsumerEntry {
+        Amqp10ConsumerEntry {
+            class_name: "Consumer".into(),
+            host: "host".into(),
+            port: 5672,
+            user: "user".into(),
+            pass: "secret".into(),
+            address: "/queues/q".into(),
+            on_message: Some("receive".into()),
+            failure: None,
+        }
+    }
+
+    fn checked_generator() -> CodeGen {
+        let source = r#"
+class Amqp10Connection { var conn: Int64 }
+class Amqp10Session { var conn: Int64
+ var chanId: Int64 }
+class Amqp10Link { var conn: Int64
+ var chanId: Int64
+ var handle: Int64 }
+class Amqp10Message {
+    var body: List<Int64>
+ var deliveryId: Int64
+ var ok: Bool
+ var errorMessage: String
+}
+class Consumer { var marker: Int64 = 42
+ fn receive(message: Amqp10Message) -> Nothing {} }
+"#;
+        let ast = Parser::new(Lexer::new(source).tokenize().unwrap()).parse().unwrap();
+        let checked = tinox_typecheck::cache::check_program_cached(&ast, None).unwrap();
+        let mut codegen = CodeGen::new();
+        codegen.set_semantic_facts(checked.semantics);
+        codegen.set_expr_value_types(checked.expr_types);
+        codegen.gen(&ast).unwrap();
+        codegen
+    }
+
+    #[test]
+    fn prepared_input_uses_checked_identity_and_physical_layout() {
+        let codegen = checked_generator();
+        let input = Amqp10Input::prepare(&codegen, &consumer(), 2);
+        assert_eq!(input.instance_bytes, 8);
+        assert_eq!(input.run_symbol, "__tinox_run_amqp10_2");
+        assert!(!input.service_enabled);
+    }
+
+    #[test]
+    #[should_panic(expected = "AMQP10 adapter invariant: layout slot Amqp10Link.handle")]
+    fn layout_drift_is_rejected_before_ir_emission() {
+        let mut codegen = checked_generator();
+        codegen.struct_layouts.get_mut("Amqp10Link").unwrap().swap(1, 2);
+        Amqp10Input::prepare(&codegen, &consumer(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "AMQP10 adapter invariant: checked field Amqp10Message.ok")]
+    fn semantic_type_drift_is_rejected_before_ir_emission() {
+        let mut codegen = checked_generator();
+        codegen.semantics.field_types.get_mut("Amqp10Message").unwrap().insert("ok".into(), ValueType::Int);
+        Amqp10Input::prepare(&codegen, &consumer(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "missing checked callback Consumer_receive")]
+    fn missing_callback_identity_is_rejected_before_ir_emission() {
+        let mut codegen = checked_generator();
+        codegen.semantics.declarations.remove("Consumer_receive");
+        Amqp10Input::prepare(&codegen, &consumer(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "has no checked @OnMessage callback")]
+    fn a_consumer_without_callback_is_rejected_before_ir_emission() {
+        let codegen = checked_generator();
+        Amqp10Input::prepare(&codegen, &Amqp10ConsumerEntry { on_message: None, ..consumer() }, 0);
+    }
+
+    #[test]
+    fn two_service_consumers_settle_after_the_callback_and_close_once_on_shutdown() {
+        let mut codegen = checked_generator();
+        codegen.service_options = Some(super::super::lifecycle::ServiceOptions { startup_ms: 1000, shutdown_ms: 1000 });
+        codegen.amqp10_consumers = vec![consumer(), Amqp10ConsumerEntry { failure: Some((3, 50)), ..consumer() }];
+        codegen.emit_amqp10_consumer_code();
+        let ir = &codegen.lambda_ir;
+        assert_eq!(ir.matches("define i64 @__tinox_run_amqp10_").count(), 2);
+        assert_eq!(codegen.background_tasks.len(), 2);
+        // Accept only after the callback; a failure goes to the policy and is never accepted there.
+        assert!(ir.find("call void @Consumer_receive").unwrap() < ir.find("call void @Amqp10Link_ack").unwrap());
+        assert_eq!(ir.matches("call void @Amqp10Link_ack").count(), 2);
+        assert_eq!(ir.matches("@MessageFailure10_onFailure(").count(), 2);
+        assert!(ir.contains("i64 3, i64 50)"), "the second consumer's @MessageFailure policy");
+        // A cancelled receive returns no message and is never dereferenced (#676).
+        assert_eq!(ir.matches("msg_cancelled:\n  store i64 0, i64* @__tinox_err").count(), 2);
+        // Exactly one shutdown close per consumer.
+        assert_eq!(ir.matches("service_close:\n  call void @tinox_service_cleanup_enter()").count(), 2);
+        assert!(ir.contains("i64 42"), "consumer field defaults must still be emitted");
+    }
+
+    #[test]
+    fn explicit_entrypoint_still_suppresses_adapter_emission() {
+        let mut codegen = CodeGen::new();
+        codegen.has_main = true;
+        codegen.amqp10_consumers = vec![consumer()];
+        codegen.emit_amqp10_consumer_code();
+        assert!(codegen.lambda_ir.is_empty());
+        assert!(codegen.background_tasks.is_empty());
+    }
+}
