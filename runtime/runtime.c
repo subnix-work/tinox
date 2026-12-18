@@ -2700,6 +2700,7 @@ static int task_is_cancellation(int64_t error) {
         || error == (int64_t)(intptr_t)task_deadline_error
         || error == (int64_t)(intptr_t)task_shutdown_error;
 }
+static void executor_withdraw_cancelled(TinoxTask* task);
 static void task_close_scope(TinoxTaskScope* scope, int suppress_all, int shutdown) {
     if (scope->closed) return;
     int64_t original_error = __tinox_err;
@@ -2717,6 +2718,12 @@ static void task_close_scope(TinoxTaskScope* scope, int suppress_all, int shutdo
                 pthread_mutex_unlock(&other->mu);
             }
             if (task_cancellation(scope)) {
+                if (task->executor) {
+                    pthread_mutex_unlock(&task->mu);
+                    executor_withdraw_cancelled(task);
+                    pthread_mutex_lock(&task->mu);
+                    if (task->done) break;
+                }
                 if (!cancel_started) cancel_started = task_clock_ms();
                 if ((!service_enabled() || !serviceIsStopping()) && task_clock_ms() - cancel_started >= 5000)
                     task_fatal("task ignored cooperative cancellation for 5 seconds during scope shutdown");
@@ -3240,7 +3247,7 @@ typedef struct {
     pthread_t* threads;
     TinoxTask** running; // per worker: the job it is executing (for cancellation on shutdown)
     int state;
-    int64_t active, submitted, completed, rejected, peak_queued;
+    int64_t active, submitted, completed, rejected, peak_queued, cancelled;
 } TinoxExecutor;
 static pthread_mutex_t executors_mu = PTHREAD_MUTEX_INITIALIZER;
 static TinoxExecutor* executors[TINOX_EXECUTOR_MAX];
@@ -3268,13 +3275,14 @@ static void task_fail_unstarted(TinoxTask* task, const char* message) {
     pthread_cond_broadcast(&task->cond);
     pthread_mutex_unlock(&task->mu);
 }
-static void executor_run_job(TinoxExecutor* ex, TinoxExecJob* job) {
+// Returns 0 when the job was cancelled before it started (it never ran), 1 otherwise.
+static int executor_run_job(TinoxExecutor* ex, TinoxExecJob* job) {
     TinoxTask* task = job->task;
     if (!task) {
         // A runtime-internal job (no Task<T>, e.g. an offloaded HTTP request): it owns its whole context.
         job->fn(job->args);
         __tinox_err = 0;
-        return;
+        return 1;
     }
     if (telemetry_enabled) telemetry_context = job->telemetry;
     mdc_current = job->mdc;
@@ -3304,6 +3312,29 @@ static void executor_run_job(TinoxExecutor* ex, TinoxExecJob* job) {
     service_cleanup_mode = 0;
     if (telemetry_enabled) memset(&telemetry_context, 0, sizeof telemetry_context);
     mdc_current.n = 0;
+    return before == NULL;
+}
+// A job cancelled while it waits in the queue never starts. Its awaiter must not wait for a worker
+// to dequeue it, though: with every worker busy (or blocked) that may never happen. A waiter that
+// sees the cancellation takes the job out of the queue and finishes it as not started (#801).
+// Lock order as in executorShutdown: ex->mu, then task->mu; the caller must not hold task->mu.
+static void executor_withdraw_cancelled(TinoxTask* task) {
+    const char* why = task_cancellation(task->scope);
+    TinoxExecutor* ex = why ? executor_find(task->executor) : NULL;
+    if (!ex) return;
+    pthread_mutex_lock(&ex->mu);
+    for (int64_t i = 0; i < ex->count; i++) {
+        if (ex->queue[(ex->head + i) % ex->cap].task != task) continue;
+        for (int64_t j = i; j + 1 < ex->count; j++)
+            ex->queue[(ex->head + j) % ex->cap] = ex->queue[(ex->head + j + 1) % ex->cap];
+        memset(&ex->queue[(ex->head + ex->count - 1) % ex->cap], 0, sizeof(TinoxExecJob));
+        ex->count--;
+        ex->cancelled++;
+        if (!ex->count && !ex->active) pthread_cond_broadcast(&ex->idle);
+        task_fail_unstarted(task, why);
+        break;
+    }
+    pthread_mutex_unlock(&ex->mu);
 }
 typedef struct { TinoxExecutor* ex; int64_t index; } TinoxExecWorkerArgs;
 static void* executor_worker(void* raw) {
@@ -3324,11 +3355,12 @@ static void* executor_worker(void* raw) {
         ex->active++;
         ex->running[index] = job.task;
         pthread_mutex_unlock(&ex->mu);
-        executor_run_job(ex, &job);
+        int started = executor_run_job(ex, &job);
         pthread_mutex_lock(&ex->mu);
         ex->running[index] = NULL;
         ex->active--;
-        ex->completed++;
+        if (started) ex->completed++;
+        else ex->cancelled++;
         if (!ex->count && !ex->active) pthread_cond_broadcast(&ex->idle);
         pthread_mutex_unlock(&ex->mu);
         // Awaiters may read executor stats immediately after completion. Publish
@@ -3457,7 +3489,8 @@ void executorShutdown(int64_t id, int64_t drain) {
     ex->state = EXEC_STOPPED;
     pthread_mutex_unlock(&ex->mu);
 }
-// Counters: 0 workers, 1 queued, 2 active, 3 completed, 4 rejected, 5 peak queue length, 6 submitted.
+// Counters: 0 workers, 1 queued, 2 active, 3 completed, 4 rejected, 5 peak queue length, 6 submitted,
+// 7 cancelled before they started.
 int64_t executorStat(int64_t id, int64_t which) {
     TinoxExecutor* ex = executor_lookup(id);
     pthread_mutex_lock(&ex->mu);
@@ -3470,6 +3503,7 @@ int64_t executorStat(int64_t id, int64_t which) {
         case 4: v = ex->rejected; break;
         case 5: v = ex->peak_queued; break;
         case 6: v = ex->submitted; break;
+        case 7: v = ex->cancelled; break;
         default: pthread_mutex_unlock(&ex->mu); task_fatal("executorStat: unknown counter");
     }
     pthread_mutex_unlock(&ex->mu);
@@ -3563,6 +3597,12 @@ int64_t tinox_task_await(void* handle) {
     int64_t cancel_started = 0;
     while (!task->done && !task_cancellation(task_scope)) {
         if (task_cancellation(task->scope)) {
+            if (task->executor) {
+                pthread_mutex_unlock(&task->mu);
+                executor_withdraw_cancelled(task);
+                pthread_mutex_lock(&task->mu);
+                if (task->done) break;
+            }
             if (!cancel_started) cancel_started = task_clock_ms();
             if (task_clock_ms() - cancel_started >= 5000)
                 task_fatal("task ignored cooperative cancellation for 5 seconds during await");
